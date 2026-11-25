@@ -1,0 +1,17 @@
+include(GoogleTest)
+
+add_executable(orb_slam2_tests
+  core_test.cpp
+  smoke_test.cpp
+)
+target_link_libraries(orb_slam2_tests PRIVATE
+  orb_slam2::core
+  orb_slam2::warnings
+  GTest::gtest_main
+  Eigen3::Eigen
+  Sophus::Sophus
+  Ceres::ceres
+)
+
+# PRE_TEST: discover test names when ctest runs, not at build time (the exe may not be runnable mid-build).
+gtest_discover_tests(orb_slam2_tests DISCOVERY_MODE PRE_TEST)
