@@ -1,0 +1,746 @@
+# ORB-SLAM2 Re-implementation Roadmap
+
+This document is the plan for re-building ORB-SLAM2 from scratch.
+The main goal is **learning**, not speed of delivery.
+
+---
+
+## 1. Goal and scope
+
+- Re-implement ORB-SLAM2 (Mur-Artal & Tardós, IEEE T-RO 2017) from scratch.
+- SLAM = Simultaneous Localization And Mapping: the system tracks the camera pose and builds a map at the same time.
+- **Stereo only.** No monocular, no RGB-D.
+- Dataset: **EuRoC MAV** in ASL format (MAV = micro aerial vehicle; ASL = the folder layout used by ETH's Autonomous Systems Lab).
+- The user writes the core SLAM code to learn it in depth.
+- Agents do infrastructure work (build, CI, tests, scripts, tools).
+
+### Task markers
+
+| Marker | Meaning |
+|---|---|
+| **[YOU]** | Core SLAM logic. The user writes it. This is where the learning happens. |
+| **[AGENT]** | Infrastructure. Safe to delegate to an agent. |
+
+### Current repo state
+
+- `CMakeLists.txt` at root (requires CMake 4.0, project name `orb_slam2`).
+- `src/CMakeLists.txt`.
+- Nothing else yet.
+
+---
+
+## 2. Toolchain
+
+| Item | Choice |
+|---|---|
+| Language | C++23 |
+| Windows compilers | MSVC, clang-cl |
+| Linux compilers | GCC 14+, Clang 18+ |
+| Build system | CMake 4.0 (from existing top-level `CMakeLists.txt`) |
+| Generator | Ninja, through `CMakePresets.json` |
+| Packages | vcpkg in manifest mode (`vcpkg.json`), with a pinned `builtin-baseline` |
+
+---
+
+## 3. Dependencies (final decisions)
+
+| Library | Used for | Notes |
+|---|---|---|
+| opencv4 | Image I/O (PNG), image processing, rectification, config reading | Modules: core, imgproc, features2d, calib3d, imgcodecs (png). Config is read with `cv::FileStorage`, because the original `EuRoC.yaml` uses OpenCV's `%YAML:1.0` format. **VERIFY** exact vcpkg feature names. |
+| eigen3 | Linear algebra | vcpkg currently ships 5.0.1. **RISK:** Sophus and Ceres were mainly developed against Eigen 3.4. See Phase 0 smoke test. Fallback: pin Eigen 3.4.x with vcpkg `"overrides"`. |
+| sophus | Lie groups: `SE3d` (rigid pose), `Sim3d` (pose + scale) | Replaces the original `cv::Mat` poses. |
+| ceres (2.2.0) | All non-linear optimization **except** motion-only BA | Local BA: `DENSE_SCHUR`. Essential graph / global BA: sparse solver → needs feature `eigensparse` (pulls metis) or `suitesparse`. **VERIFY.** |
+| spdlog | Logging | |
+| gtest | Unit tests | Optional feature `tests`. |
+| benchmark (Google Benchmark 1.10.0) | Micro-benchmarks: ORB extractor, matcher, BoW transform, pose optimizer | Optional feature `benchmarks`. |
+| tracy | Optional profiling | Optional feature `profiling`. Windows x64 OK. |
+| imgui (+ glfw-binding, opengl3-binding), glfw3, glad | Own viewer (OpenGL 3.3 core + Dear ImGui) | Optional feature `viewer`. **VERIFY** port and feature names. |
+
+BA = bundle adjustment: jointly refine camera poses and 3D points to minimize reprojection error.
+Motion-only BA = refine only the current camera pose, with map points fixed.
+
+### Not used
+
+| Library | Why not |
+|---|---|
+| Pangolin | Replaced by own OpenGL 3.3 + ImGui viewer. |
+| Catch2 | gtest chosen. |
+| g2o | Ceres chosen; motion-only BA is hand-written. |
+| DBoW2 / DBoW3 | vcpkg `dbow2` port is a stale 2019 snapshot. fbow is not in vcpkg. Bag-of-words is written by the user. |
+| Rerun | Not used. |
+
+### Sample `vcpkg.json` (VERIFY feature names)
+
+Note: vcpkg package names must be lowercase with hyphens, so the manifest name is `orb-slam2`.
+Keys starting with `$` are comments in vcpkg manifests.
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "orb-slam2",
+  "version": "0.1.0",
+  "builtin-baseline": "<pin-commit-sha>",
+  "dependencies": [
+    {
+      "$comment": "VERIFY: feature names for core/imgproc/features2d/calib3d/imgcodecs/png",
+      "name": "opencv4",
+      "default-features": false,
+      "features": ["png"]
+    },
+    "eigen3",
+    "sophus",
+    {
+      "$comment": "VERIFY: eigensparse (pulls metis) vs suitesparse",
+      "name": "ceres",
+      "features": ["eigensparse"]
+    },
+    "spdlog"
+  ],
+  "features": {
+    "viewer": {
+      "description": "OpenGL 3.3 core + Dear ImGui viewer",
+      "dependencies": [
+        {
+          "$comment": "VERIFY: imgui feature names and glad port name",
+          "name": "imgui",
+          "features": ["glfw-binding", "opengl3-binding"]
+        },
+        "glfw3",
+        "glad"
+      ]
+    },
+    "tests": {
+      "description": "Unit tests",
+      "dependencies": ["gtest"]
+    },
+    "benchmarks": {
+      "description": "Micro-benchmarks",
+      "dependencies": ["benchmark"]
+    },
+    "profiling": {
+      "description": "Tracy profiler",
+      "dependencies": ["tracy"]
+    }
+  }
+}
+```
+
+Fallback if Eigen 5 breaks Sophus or Ceres (add to the manifest; VERIFY the exact 3.4.x version string available in the vcpkg registry):
+
+```json
+  "overrides": [
+    { "name": "eigen3", "version": "<3.4.x-version>" }
+  ]
+```
+
+---
+
+## 4. C++23 guidance
+
+The rule: use only features that work on **all** target toolchains (MSVC, GCC 14+, Clang 18+).
+
+| Status | Feature | Use in this project |
+|---|---|---|
+| Safe | `std::expected` | Config and I/O errors (no exceptions for expected failures). |
+| Safe | `std::mdspan` | Non-owning views of images and patches. |
+| Safe | `std::views::zip` | Iterate keypoints and descriptors together. |
+| Safe | Deducing `this` | Less const/non-const duplication. |
+| Safe | `std::jthread`, `std::stop_token` | Worker threads with clean shutdown. |
+| Mostly fine | `std::print` | Test output on the Windows console (encoding). |
+| Avoid for now | `import std` / modules | Partial or missing on at least one toolchain. |
+| Avoid for now | `std::generator` | Partial or missing on at least one toolchain. |
+| Avoid for now | `std::flat_map` | Partial or missing on at least one toolchain. |
+| Avoid for now | `views::enumerate`, `views::chunk` | Partial or missing on at least one toolchain. |
+
+Eigen note: since C++17, `EIGEN_MAKE_ALIGNED_OPERATOR_NEW` is not needed. C++17 aligned `new` handles over-aligned types.
+
+Check the current status at the cppreference compiler support page (see Sources).
+
+---
+
+## 5. Proposed repository layout
+
+```
+orb_slam2/
+├── CMakeLists.txt
+├── CMakePresets.json
+├── vcpkg.json
+├── cmake/                 # CMake helper modules (warnings, sanitizers, options)
+├── docs/                  # This roadmap and notes
+├── src/
+│   ├── core/              # Camera model, SE3 helpers, config (std::expected), timing
+│   ├── features/          # ORBextractor, ORBmatcher
+│   ├── bow/               # Vocabulary, BowVector/FeatureVector, KeyFrameDatabase
+│   ├── map/               # Frame, KeyFrame, MapPoint, Map (covisibility graph + spanning tree)
+│   ├── optim/             # PoseOptimizer (hand-written GN), LocalBA, EssentialGraph, GlobalBA (Ceres)
+│   ├── tracking/          # Tracking
+│   ├── mapping/           # LocalMapping
+│   ├── loop/              # LoopClosing, Sim3Solver
+│   ├── io/                # EuRoC loader, rectifier, TUM trajectory writer
+│   └── viewer/            # OpenGL 3.3 + ImGui viewer (optional)
+├── apps/
+│   └── stereo_euroc/      # Main executable
+├── tests/                 # gtest unit tests
+├── benchmarks/            # Google Benchmark micro-benchmarks
+└── tools/
+    └── eval/              # evo scripts, body-frame conversion
+```
+
+### Original file → new module
+
+The original ORB-SLAM2 has 19 source files in `src/`.
+
+| Original file | New module | Notes |
+|---|---|---|
+| Converter | `src/core` | Mostly disappears: Sophus/Eigen replace `cv::Mat` poses. |
+| Frame | `src/map` | |
+| FrameDrawer | `src/viewer` | |
+| Initializer | — | Monocular-only. Not needed for stereo. |
+| KeyFrame | `src/map` | |
+| KeyFrameDatabase | `src/bow` | |
+| LocalMapping | `src/mapping` | |
+| LoopClosing | `src/loop` | |
+| Map | `src/map` | |
+| MapDrawer | `src/viewer` | |
+| MapPoint | `src/map` | |
+| ORBextractor | `src/features` | |
+| ORBmatcher | `src/features` | |
+| Optimizer | `src/optim` | Split into PoseOptimizer, LocalBA, EssentialGraph, GlobalBA. |
+| PnPsolver | `src/tracking` (relocalization) | Start with `cv::solvePnPRansac`. Own EPnP optional. |
+| Sim3Solver | `src/loop` | |
+| System | `src/core` / `apps/stereo_euroc` | Top-level wiring of threads. |
+| Tracking | `src/tracking` | |
+| Viewer | `src/viewer` | |
+
+### Threads in the original
+
+| Thread | Role |
+|---|---|
+| Tracking | Main thread. Processes every frame. |
+| LocalMapping | Processes new keyframes, local BA. |
+| LoopClosing | Detects and corrects loops. Starts a separate full (global) BA thread. |
+| Viewer | Draws the map and current frame. |
+
+---
+
+## 6. Reference facts
+
+### Target accuracy (paper Table II, stereo, EuRoC)
+
+ATE = absolute trajectory error: the distance between estimated and ground-truth positions after alignment.
+RMSE = root mean square error.
+
+| Sequence | RMSE ATE (m) |
+|---|---|
+| MH_01 | 0.035 |
+| MH_02 | 0.018 |
+| MH_03 | 0.028 |
+| MH_04 | 0.119 |
+| MH_05 | 0.060 |
+| V1_01 | 0.035 |
+| V1_02 | 0.020 |
+| V1_03 | 0.048 |
+| V2_01 | 0.037 |
+| V2_02 | 0.035 |
+| V2_03 | failed (motion blur) |
+
+### Original `Examples/Stereo/EuRoC.yaml`
+
+| Parameter | Value | Meaning |
+|---|---|---|
+| fx = fy | 435.2047 | Focal length (pixels), rectified |
+| cx | 367.4517 | Principal point x, rectified |
+| cy | 252.2009 | Principal point y, rectified |
+| bf | 47.9064 | Baseline × fx. Baseline ≈ 0.110 m |
+| fps | 20 | Camera frame rate |
+| ThDepth | 35 | Close-point threshold = 35 × baseline ≈ 3.85 m |
+| nFeatures | 1200 | Keypoints per image |
+| scaleFactor | 1.2 | Pyramid scale step |
+| nLevels | 8 | Pyramid levels |
+| iniThFAST | 20 | Initial FAST threshold |
+| minThFAST | 7 | Fallback FAST threshold |
+| Image size | 752 × 480 | |
+| LEFT / RIGHT blocks | K, D, R, P | Intrinsics K, distortion D (radial-tangential), rectification rotation R, projection P |
+
+**Paper vs code difference:** the paper text says "close" points are closer than 40 × baseline. The code uses `ThDepth = 35`. Follow the code, and note the difference.
+
+### Original `stereo_euroc.cc` flow
+
+1. Build rectification maps once with `cv::initUndistortRectifyMap`.
+2. Per frame: `cv::imread`, then `cv::remap` with the maps.
+3. At the end: save the trajectory with `SaveTrajectoryTUM`.
+
+TUM format = one line per pose: `timestamp tx ty tz qx qy qz qw`.
+
+### EuRoC dataset
+
+- Hosted via the ETH Research Collection (DOI 10.3929/ethz-b-000690084).
+- Index page: https://projects.asl.ethz.ch/datasets/euroc-mav/
+- ASL layout:
+
+```
+mav0/
+├── cam0/                         # left camera
+│   ├── data/                     # PNG images
+│   ├── data.csv                  # timestamp, filename
+│   └── sensor.yaml               # intrinsics, distortion, T_BS
+├── cam1/                         # right camera (same structure)
+├── imu0/
+└── state_groundtruth_estimate0/  # ground truth (IMU body frame)
+```
+
+- Timestamps are in **nanoseconds**.
+
+### Evaluation with evo
+
+evo = a Python package for trajectory evaluation.
+
+```bash
+# Convert EuRoC ground truth to TUM format
+evo_traj euroc data.csv --save_as_tum
+
+# Absolute pose error with SE3 alignment (no scale)
+evo_ape tum gt.tum est.tum -a
+```
+
+- `-a` = SE3 alignment (rotation + translation, no scale). Correct for stereo, because stereo has metric scale.
+- **TRAP:** ground truth is in the IMU **body** frame. The estimate is in the **cam0** frame.
+  Convert the estimate to the body frame using `T_BS` from `cam0/sensor.yaml` **before** evaluating.
+- Report the **median of 5 runs**. Multi-threaded runs are non-deterministic.
+
+### Cross-check implementations
+
+| Project | Note |
+|---|---|
+| ORB-SLAM3 — https://github.com/UZ-SLAMLab/ORB_SLAM3 | Successor by the same group. |
+| stella_vslam — https://github.com/stella-cv/stella_vslam | ORB-SLAM-inspired, separate lineage. |
+
+### License
+
+- The original ORB-SLAM2 is **GPLv3**.
+- A close re-implementation is likely a derivative work.
+- **Recommendation:** license this repo under GPLv3.
+
+---
+
+## 7. Phases
+
+Size scale: **S** (small) < **M** (medium) < **L** (large) < **XL** (extra large). Sizes are relative, not time estimates.
+
+### Overview
+
+| # | Phase | Size | Main owner |
+|---|---|---|---|
+| 0 | Project setup | S | AGENT |
+| 1 | Data, camera, rectification | S | Mixed |
+| 2 | ORB extractor | L | YOU |
+| 3 | Frame + stereo matching | M | YOU |
+| 4 | Visual odometry | L | YOU |
+| 5 | Bag of words | M | YOU |
+| 6 | Map, keyframes, local mapping (single-thread) | XL | YOU |
+| 7 | Threads | M | YOU |
+| 8 | Relocalization | M | YOU |
+| 9 | Loop closing | XL | YOU |
+| 10 | Viewer + polish | M | YOU or AGENT |
+
+---
+
+### Phase 0 — Project setup (S)
+
+**Goal:** a reproducible build on Windows and Linux, with CI.
+
+**What you learn:** vcpkg manifest mode, CMake presets, sanitizers, CI caching.
+
+**Tasks**
+
+- [ ] **[AGENT]** `vcpkg.json` with pinned `builtin-baseline` and optional features `viewer`, `tests`, `benchmarks`, `profiling`.
+- [ ] **[AGENT]** `CMakePresets.json` with Ninja: configure presets for msvc, clang-cl, gcc, clang; debug and release.
+- [ ] **[AGENT]** ASan preset (ASan = AddressSanitizer, finds memory errors).
+- [ ] **[AGENT]** TSan preset on Linux only (TSan = ThreadSanitizer, finds data races).
+- [ ] **[AGENT]** Warnings-as-errors policy in `cmake/` (per compiler).
+- [ ] **[AGENT]** `.clang-format`.
+- [ ] **[AGENT]** GitHub Actions CI: Windows + Linux, with vcpkg binary caching.
+- [ ] **[AGENT]** Eigen 5 + Sophus + Ceres smoke test: compile **and run** a tiny program (e.g. a small Ceres problem over a Sophus `SE3d`). If it fails, add the Eigen 3.4.x `overrides` fallback.
+- [ ] **[AGENT]** Wire gtest (`tests/`) and Google Benchmark (`benchmarks/`).
+- [ ] **[YOU]** Review the presets and CI. Make sure you understand how to build locally.
+
+**Exit criteria**
+
+- [ ] CI is green on Windows and Linux.
+- [ ] Smoke test passes on both OSes.
+
+---
+
+### Phase 1 — Data, camera, rectification (S)
+
+**Goal:** load EuRoC stereo pairs and produce correctly rectified images.
+
+Rectification = warping both images so matching points lie on the same image row.
+
+**What you learn:** pinhole camera model, distortion, stereo rectification, depth from disparity.
+
+**Tasks**
+
+- [ ] **[AGENT]** EuRoC loader (`src/io`): read `cam0/data.csv`, `cam1/data.csv`, pair images by timestamp (ns).
+- [ ] **[AGENT]** TUM trajectory writer (`src/io`).
+- [ ] **[AGENT]** Eval scripts in `tools/eval/`: evo commands + cam0 → body frame conversion using `T_BS`.
+- [ ] **[AGENT]** Config loader (`src/core`) using `cv::FileStorage`, returning `std::expected`.
+- [ ] **[YOU]** Rectifier: build maps once with `cv::initUndistortRectifyMap`, then `cv::remap` per frame.
+- [ ] **[YOU]** `StereoCamera`: project, unproject, depth = bf / disparity.
+
+**Exit criteria**
+
+- [ ] Hand-matched features in a rectified pair have a mean row difference < 1 px.
+
+---
+
+### Phase 2 — ORB extractor (L) — core learning
+
+**Goal:** your own ORB extractor that matches the original's behavior.
+
+ORB = Oriented FAST + Rotated BRIEF. FAST = a fast corner detector. BRIEF = a binary descriptor built from pixel-pair intensity tests.
+
+**Rule:** do **not** use `cv::ORB`.
+
+**What you learn:** scale pyramids, corner detection, keypoint distribution, orientation, binary descriptors.
+
+**Tasks**
+
+- [ ] **[YOU]** Image pyramid: scale factor 1.2, 8 levels.
+- [ ] **[YOU]** FAST per grid cell, threshold 20, fallback to 7 if a cell has too few corners.
+- [ ] **[YOU]** Quadtree distribution: spread keypoints evenly over the image.
+- [ ] **[YOU]** Orientation by intensity centroid, using the `umax` circular patch.
+- [ ] **[YOU]** Gaussian blur before computing descriptors.
+- [ ] **[YOU]** rBRIEF 256-bit descriptor with the original `bit_pattern_31`.
+- [ ] **[AGENT]** gtest: rotation invariance, keypoint count, distribution, descriptor determinism.
+- [ ] **[AGENT]** Google Benchmark for the extractor.
+
+**Exit criteria**
+
+- [ ] About 1200 well-distributed keypoints per image.
+- [ ] Extractor timing is tracked in the benchmark.
+
+---
+
+### Phase 3 — Frame + stereo matching (M)
+
+**Goal:** a `Frame` with keypoints, descriptors and stereo depth.
+
+**What you learn:** spatial grids for fast search, stereo correspondence, sub-pixel refinement.
+
+**Tasks**
+
+- [ ] **[YOU]** 64 × 48 grid assignment of keypoints.
+- [ ] **[YOU]** `ComputeStereoMatches`:
+  - [ ] Row band search (keypoints in the right image near the same row, respecting pyramid level).
+  - [ ] Best descriptor match (Hamming distance).
+  - [ ] 11 × 11 SAD window refinement (SAD = sum of absolute differences).
+  - [ ] Parabola fit for sub-pixel disparity.
+  - [ ] Outlier rejection based on the median matching distance.
+- [ ] **[AGENT]** Debug image dump: depth overlay on the left image.
+- [ ] **[AGENT]** gtest for the grid and for depth from known disparity.
+
+**Exit criteria**
+
+- [ ] Depth overlay looks right.
+- [ ] Stable stereo match ratio across frames.
+
+---
+
+### Phase 4 — Visual odometry (L)
+
+**Goal:** track the camera frame-to-frame using a simple map built from stereo.
+
+VO = visual odometry: pose estimation without loop closing or global map optimization.
+
+**What you learn:** map initialization, motion models, projection-based matching, non-linear least squares, robust cost functions.
+
+**Tasks**
+
+- [ ] **[YOU]** Map initialization from the first stereo frame (points with valid depth).
+- [ ] **[YOU]** Constant-velocity motion model to predict the next pose.
+- [ ] **[YOU]** `SearchByProjection`: project map points into the current frame and match.
+- [ ] **[YOU]** Hand-written motion-only BA (`src/optim/PoseOptimizer`):
+  - [ ] Gauss-Newton (GN) on SE3.
+  - [ ] Huber robust kernel.
+  - [ ] Chi-square thresholds: 7.815 (stereo, 3 DOF) and 5.991 (mono, 2 DOF).
+  - [ ] 4 rounds of outlier rejection.
+- [ ] **[AGENT]** gtest for the pose optimizer on synthetic data (known pose, noise, outliers).
+- [ ] **[AGENT]** Google Benchmark for the pose optimizer.
+- [ ] **[AGENT]** Google Benchmark for the matcher.
+
+**Exit criteria**
+
+- [ ] MH_01 runs end-to-end.
+- [ ] ATE is recorded (it will drift; that is expected).
+
+---
+
+### Phase 5 — Bag of words (M)
+
+**Goal:** your own bag-of-words (BoW) vocabulary, compatible with `ORBvoc.txt`.
+
+BoW = represent an image as a histogram of "visual words", for fast image similarity search.
+
+**What you learn:** vocabulary trees, TF-IDF weighting, direct and inverted indexes.
+
+**Tasks**
+
+- [ ] **[YOU]** Load `ORBvoc.txt` (tree with branching k = 10, depth L = 6).
+- [ ] **[YOU]** Transform descriptors → `BowVector`.
+- [ ] **[YOU]** `FeatureVector` direct index (node 4 levels up from the leaves).
+- [ ] **[YOU]** L1 score between two BoW vectors.
+- [ ] **[YOU]** `SearchByBoW` in the matcher.
+- [ ] **[AGENT]** `ORBvoc.txt` → binary converter (faster loading).
+- [ ] **[AGENT]** Google Benchmark for BoW transform.
+- [ ] **[AGENT]** gtest: self-score, loader round-trip (text vs binary).
+
+**Exit criteria**
+
+- [ ] Self-score = 1.0.
+- [ ] `SearchByBoW` agrees with projection matches.
+
+---
+
+### Phase 6 — Map, keyframes, local mapping, single-thread (XL)
+
+**Goal:** a full local SLAM system, running in **single-thread mode first**.
+
+Keyframe = a selected frame stored in the map. Covisibility graph = keyframes linked when they see the same map points. Spanning tree = a minimal tree over keyframes, used later for loop correction.
+
+**What you learn:** map data structures, graph maintenance, triangulation, local BA, map culling.
+
+**Tasks**
+
+- [ ] **[YOU]** `KeyFrame` and `MapPoint`:
+  - [ ] Representative descriptor (the one with the smallest median distance to the others).
+  - [ ] Mean viewing direction (normal).
+  - [ ] Valid distance range (scale invariance).
+- [ ] **[YOU]** Covisibility graph.
+- [ ] **[YOU]** Spanning tree.
+- [ ] **[YOU]** `TrackLocalMap`: match against the local map, then motion-only BA.
+- [ ] **[YOU]** Stereo keyframe decision: fewer than 100 tracked close points **and** more than 70 new close points could be created.
+- [ ] **[YOU]** `LocalMapping`:
+  - [ ] Process new keyframe.
+  - [ ] Map point culling.
+  - [ ] Triangulation of new points.
+  - [ ] `SearchInNeighbors` fusion of duplicate points.
+  - [ ] Local BA with Ceres (`DENSE_SCHUR`).
+  - [ ] Keyframe culling: drop keyframes whose points are 90% redundant.
+- [ ] **[YOU]** Memory model:
+  - [ ] The `Map` owns objects via `shared_ptr`.
+  - [ ] `MapPoint` → `KeyFrame` observations use `weak_ptr`.
+  - [ ] Keep a "bad" flag (objects are marked bad, not deleted immediately).
+- [ ] **[AGENT]** Google Benchmark: local BA problem size vs time.
+- [ ] **[AGENT]** Script to run all MH and V1 sequences and collect ATE.
+
+**Exit criteria**
+
+- [ ] MH and V1 sequences finish.
+- [ ] ATE within about 2× of the paper, **without** loop closing.
+
+---
+
+### Phase 7 — Threads (M)
+
+**Goal:** move LocalMapping to its own thread, safely.
+
+**What you learn:** producer/consumer queues, cancellation, data races.
+
+**Tasks**
+
+- [ ] **[YOU]** `LocalMapping` on `std::jthread` with `std::stop_token`.
+- [ ] **[YOU]** Keyframe queue between Tracking and LocalMapping.
+- [ ] **[YOU]** `AcceptKeyFrames` flag (Tracking asks before inserting).
+- [ ] **[YOU]** Abort-BA flag (stop local BA when a new keyframe arrives).
+- [ ] **[YOU]** Keep the single-thread mode as a build/run option.
+- [ ] **[AGENT]** TSan CI job (Linux only; MSVC has no TSan).
+
+**Exit criteria**
+
+- [ ] TSan clean.
+- [ ] ATE matches single-thread mode within noise.
+
+---
+
+### Phase 8 — Relocalization (M)
+
+**Goal:** recover when tracking is lost.
+
+PnP = Perspective-n-Point: compute camera pose from 3D–2D matches. RANSAC = random sample consensus, a robust fitting method.
+
+**What you learn:** inverted indexes, place recognition, robust pose estimation.
+
+**Tasks**
+
+- [ ] **[YOU]** `KeyFrameDatabase` inverted index (word → keyframes).
+- [ ] **[YOU]** Relocalization candidate search.
+- [ ] **[YOU]** PnP + RANSAC: start with `cv::solvePnPRansac`.
+- [ ] **[YOU]** Optional later: your own EPnP.
+- [ ] **[AGENT]** Test harness that drops N frames on purpose.
+
+**Exit criteria**
+
+- [ ] System recovers after artificially dropping 30 frames.
+
+---
+
+### Phase 9 — Loop closing (XL)
+
+**Goal:** detect revisited places and remove accumulated drift.
+
+Sim3 = similarity transform (rotation, translation, scale). Essential graph = spanning tree + strong covisibility edges + loop edges; a sparse graph used for fast pose-graph optimization.
+
+**What you learn:** place recognition, closed-form alignment, pose-graph optimization, global BA.
+
+**Tasks**
+
+- [ ] **[YOU]** Loop detection with 3-keyframe consistency check.
+- [ ] **[YOU]** `Sim3Solver`: Horn's closed-form method.
+  - Scale is fixed to 1 for stereo, like the original (`bFixScale = true`).
+  - Why: stereo measures depth directly from a known baseline, so scale is observable and does not drift. Only rotation and translation need correction. Estimating scale would add noise for no benefit.
+- [ ] **[YOU]** `CorrectLoop` + map point fusion.
+- [ ] **[YOU]** Essential-graph optimization with Ceres (sparse solver).
+- [ ] **[YOU]** Global BA in a separate thread, then merge results into the map.
+- [ ] **[AGENT]** Script: run all sequences 5 times, report median ATE table.
+
+**Exit criteria**
+
+- [ ] Full ATE table, median of 5 runs.
+- [ ] Within about 1.5× of the paper on most sequences.
+- [ ] V2_03 failure is acceptable (the paper fails too).
+
+---
+
+### Phase 10 — Viewer + polish (M)
+
+**Goal:** a live viewer and tooling for long-term work.
+
+**Owner:** **[YOU or AGENT]** — user's choice for the viewer.
+
+**Design rules**
+
+- The viewer reads **thread-safe snapshots** (copy under a mutex, or a double buffer).
+- The viewer **never** touches live map objects.
+- SLAM must build and run with the viewer disabled (`viewer` feature off).
+
+**Tasks**
+
+- [ ] **[YOU or AGENT]** GLFW window with OpenGL 3.3 core + Dear ImGui.
+- [ ] **[YOU or AGENT]** Rectified image with keypoints and matches.
+- [ ] **[YOU or AGENT]** 3D map points.
+- [ ] **[YOU or AGENT]** Keyframe frustums.
+- [ ] **[YOU or AGENT]** Covisibility edges.
+- [ ] **[YOU or AGENT]** Trajectory vs ground truth.
+- [ ] **[YOU or AGENT]** ImGui panels: stats, pause, step.
+- [ ] **[AGENT]** Tracy profiling zones (behind the `profiling` feature).
+- [ ] **[AGENT]** Nightly regression benchmark on 2 sequences.
+- [ ] **[AGENT]** Optional: map save/load.
+
+**Exit criteria**
+
+- [ ] Viewer shows a live map without slowing tracking noticeably.
+- [ ] Build with viewer disabled still passes CI.
+
+---
+
+## 8. Debugging strategy
+
+- **Deterministic single-thread mode from day one.**
+  - Fixed RANSAC seeds.
+  - One thread, same input → same output.
+  - Makes bugs reproducible and diffs meaningful.
+- **Log per-frame data** with spdlog (keypoint count, stereo matches, tracked points, pose).
+- **Unit test each block** on synthetic data before running a full sequence.
+- **Optional reference oracle:**
+  - Build the original ORB-SLAM2 in WSL2 or Docker.
+  - Patch it to dump per-frame keypoints, stereo matches and poses.
+  - Diff your output against it, phase by phase.
+  - It needs small patches to build with OpenCV 4. **VERIFY** the exact patches.
+- **Cross-check** against ORB-SLAM3 and stella_vslam source when behavior is unclear.
+
+---
+
+## 9. Agent task list (consolidated)
+
+### Phase 0
+- [ ] `vcpkg.json` with pinned baseline and features `viewer`, `tests`, `benchmarks`, `profiling`
+- [ ] `CMakePresets.json` (msvc, clang-cl, gcc, clang; debug/release; asan; tsan on Linux)
+- [ ] Warnings-as-errors policy
+- [ ] `.clang-format`
+- [ ] GitHub Actions CI (Windows + Linux) with vcpkg binary caching
+- [ ] Eigen 5 + Sophus + Ceres compile-and-run smoke test (fallback: Eigen 3.4.x override)
+- [ ] gtest and Google Benchmark wiring
+
+### Phase 1
+- [ ] EuRoC loader
+- [ ] TUM trajectory writer
+- [ ] Config loader (`cv::FileStorage` + `std::expected`)
+- [ ] Eval scripts (evo + cam0 → body frame via `T_BS`)
+
+### Phase 2
+- [ ] ORB extractor gtests (rotation invariance etc.)
+- [ ] ORB extractor benchmark
+
+### Phase 3
+- [ ] Depth overlay debug dump
+- [ ] Grid and depth gtests
+
+### Phase 4
+- [ ] Pose optimizer synthetic gtests
+- [ ] Pose optimizer benchmark
+- [ ] Matcher benchmark
+
+### Phase 5
+- [ ] `ORBvoc.txt` → binary converter
+- [ ] BoW transform benchmark
+- [ ] BoW gtests
+
+### Phase 6
+- [ ] Local BA benchmark
+- [ ] Multi-sequence ATE script
+
+### Phase 7
+- [ ] TSan CI job (Linux only)
+
+### Phase 8
+- [ ] Frame-drop test harness
+
+### Phase 9
+- [ ] 5-run median ATE table script
+
+### Phase 10
+- [ ] Viewer (if the user chooses to delegate it)
+- [ ] Tracy profiling
+- [ ] Nightly regression benchmark on 2 sequences
+- [ ] Optional map save/load
+
+---
+
+## 10. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Eigen 5 compatibility | Sophus/Ceres were mainly developed against Eigen 3.4. Build or runtime errors possible. | Phase 0 smoke test (compile + run). Fallback: vcpkg `overrides` pinning Eigen 3.4.x. |
+| Non-determinism | Multi-threaded runs give different results. Hard to debug and compare. | Single-thread deterministic mode with fixed seeds. Report median of 5 runs. |
+| GPL licensing | A close re-implementation is likely a derivative work of GPLv3 code. | License this repo under GPLv3. |
+| Ceres vs g2o speed for local BA | Not benchmarked. Ceres may be slower than the original g2o for local BA. | Measure with Google Benchmark. Tune solver options (`DENSE_SCHUR`, threads). |
+| imgui / glad port names unverified | `vcpkg.json` may fail to resolve. | **VERIFY** in the vcpkg ports tree before Phase 10. |
+| OpenCV / Ceres vcpkg feature names unverified | Missing modules or sparse solver. | **VERIFY** in the vcpkg ports tree during Phase 0. |
+| Frame mismatch in evaluation | Wrong ATE if cam0 estimate is compared to body-frame ground truth. | Always convert with `T_BS` before `evo_ape`. |
+
+---
+
+## 11. Sources
+
+| Source | Link |
+|---|---|
+| ORB-SLAM2 paper (arXiv) | https://arxiv.org/abs/1610.06475 |
+| ORB-SLAM2 original code | https://github.com/raulmur/ORB_SLAM2 |
+| ORB-SLAM3 | https://github.com/UZ-SLAMLab/ORB_SLAM3 |
+| stella_vslam | https://github.com/stella-cv/stella_vslam |
+| EuRoC MAV dataset index | https://projects.asl.ethz.ch/datasets/euroc-mav/ |
+| EuRoC on ETH Research Collection | DOI 10.3929/ethz-b-000690084 |
+| evo | https://github.com/MichaelGrupp/evo |
+| vcpkg ports | https://github.com/microsoft/vcpkg/tree/master/ports |
+| C++23 compiler support | https://en.cppreference.com/w/cpp/compiler_support/23.html |
