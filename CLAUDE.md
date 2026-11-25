@@ -4,6 +4,7 @@
 
 From-scratch C++23 re-implementation of ORB-SLAM2: stereo only, EuRoC MAV in ASL format. The main goal is learning, not delivery speed.
 `docs/ROADMAP.md` is the plan and the source of truth for phases, scope and decisions. Read the relevant phase before starting work.
+`docs/architecture.md` describes the software design (module boundaries, map memory model, threading). Follow it.
 
 Status: Phase 0 (project setup) is in progress. Check the roadmap checkboxes for what is done. Do not assume anything builds or passes unless you ran it.
 
@@ -47,6 +48,7 @@ ctest --preset msvc-debug
 - A `.clang-tidy` exists (written separately). Keep new code clean under it and do not edit it unless asked.
 - Module layout follows roadmap section 5: `core`, `features`, `bow`, `map`, `optim`, `tracking`, `mapping`, `loop`, `io`, `viewer`; `apps/stereo_euroc`; `tools/eval`.
 - Poses use Sophus (`SE3d`, `Sim3d`), not `cv::Mat`. The viewer reads thread-safe snapshots and never touches live map objects; SLAM must build with the viewer off.
+- Map memory model: `KeyFrame`/`MapPoint` live in slot-map arenas owned by `Map` and are referenced by generational IDs, never by raw or shared pointers. Use the creation `serial` (not the slot ID) for ordering and markers. Map changes follow read → compute → apply under one `std::shared_mutex`. `optim` must not depend on `map`. Algorithms are pure functions over plain structs; no inheritance hierarchies.
 
 ## Where things go
 

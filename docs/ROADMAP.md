@@ -527,10 +527,13 @@ Keyframe = a selected frame stored in the map. Covisibility graph = keyframes li
   - [ ] `SearchInNeighbors` fusion of duplicate points.
   - [ ] Local BA with Ceres (`DENSE_SCHUR`).
   - [ ] Keyframe culling: drop keyframes whose points are 90% redundant.
-- [ ] **[YOU]** Memory model:
-  - [ ] The `Map` owns objects via `shared_ptr`.
-  - [ ] `MapPoint` → `KeyFrame` observations use `weak_ptr`.
-  - [ ] Keep a "bad" flag (objects are marked bad, not deleted immediately).
+- [ ] **[YOU]** Memory model (see `docs/architecture.md`):
+  - [ ] The `Map` owns `KeyFrame` and `MapPoint` objects in slot-map arenas (one array per type).
+  - [ ] Objects refer to each other by generational IDs (`{index, generation}`), not pointers. Deleting an object bumps its slot's generation, so a stale ID fails lookup cleanly. This replaces `shared_ptr`/`weak_ptr` and the "bad" flag.
+  - [ ] Each `KeyFrame` / `MapPoint` also gets a creation `serial` from a counter that only goes up and is never reused. Use it for ordering and per-round markers. Use the slot ID only for lookup.
+  - [ ] Iterate in ID order, not heap-address order, so runs are deterministic.
+  - [ ] Map updates follow read → compute → apply: copy a small problem out under a shared lock, run the pure kernel with no lock held, then apply the result under an exclusive lock, skipping stale IDs.
+- [ ] **[AGENT]** Generic `SlotMap<T>` container with generational IDs, plus gtests (insert, erase, stale-ID lookup, stable iteration order).
 - [ ] **[AGENT]** Google Benchmark: local BA problem size vs time.
 - [ ] **[AGENT]** Script to run all MH and V1 sequences and collect ATE.
 
@@ -552,7 +555,8 @@ Keyframe = a selected frame stored in the map. Covisibility graph = keyframes li
 - [ ] **[YOU]** `LocalMapping` on `std::jthread` with `std::stop_token`.
 - [ ] **[YOU]** Keyframe queue between Tracking and LocalMapping.
 - [ ] **[YOU]** `AcceptKeyFrames` flag (Tracking asks before inserting).
-- [ ] **[YOU]** Abort-BA flag (stop local BA when a new keyframe arrives).
+- [ ] **[YOU]** Abort-BA signal: the `std::stop_token` passed into local BA (stop local BA when a new keyframe arrives).
+- [ ] **[YOU]** One `std::shared_mutex` on the `Map`. Readers: tracking's local-map extraction and the viewer snapshot. Writers: the `apply(...)` calls. No per-object mutexes.
 - [ ] **[YOU]** Keep the single-thread mode as a build/run option.
 - [ ] **[AGENT]** TSan CI job (Linux only; MSVC has no TSan).
 
@@ -697,6 +701,7 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 - [ ] BoW gtests
 
 ### Phase 6
+- [ ] Generic `SlotMap<T>` container (generational IDs) + gtests
 - [ ] Local BA benchmark
 - [ ] Multi-sequence ATE script
 
@@ -728,6 +733,10 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 | imgui / glad port names unverified | `vcpkg.json` may fail to resolve. | **VERIFY** in the vcpkg ports tree before Phase 10. |
 | OpenCV / Ceres vcpkg feature names unverified | Missing modules or sparse solver. | **VERIFY** in the vcpkg ports tree during Phase 0. |
 | Frame mismatch in evaluation | Wrong ATE if cam0 estimate is compared to body-frame ground truth. | Always convert with `T_BS` before `evo_ape`. |
+| Single map lock stalls tracking | Tracking waits while loop correction or the Global BA merge is applied. | Keep exclusive sections short (apply only). Measure with Tracy. Split locks only if measured. |
+| Global BA merge complexity | Keyframes created during Global BA must get their correction through the spanning tree. | Design the delta carefully. Test on a synthetic map. |
+| Two-way observation sync | KeyFrame → points and MapPoint → observations can disagree. | Change them only through Map functions. Add a debug invariant check. Add gtests. |
+| Stale IDs | Every lookup can fail after deletion. | Lookup returns a pointer or optional. Handle failure at every call site. |
 
 ---
 
@@ -744,3 +753,4 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 | evo | https://github.com/MichaelGrupp/evo |
 | vcpkg ports | https://github.com/microsoft/vcpkg/tree/master/ports |
 | C++23 compiler support | https://en.cppreference.com/w/cpp/compiler_support/23.html |
+| Architecture (this repo) | [docs/architecture.md](architecture.md) |
