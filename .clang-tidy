@@ -1,0 +1,119 @@
+# clang-tidy configuration for the orb_slam2 re-implementation (C++23; Google-based style, see .clang-format).
+#
+# Run it with a compile database, for example (the presets set CMAKE_EXPORT_COMPILE_COMMANDS=ON):
+#   clang-tidy -p build/msvc-debug src/core/version.cpp
+#   run-clang-tidy -p build/msvc-debug
+# Use clang-tidy 18 or newer (the oldest Clang the project supports). Check names below exist in LLVM 18+.
+#
+# Why disabled checks are listed here and not next to the names: the Checks value is one YAML string, and a comment
+# inside a multi-line YAML scalar would become part of the string. So each disabled check or group gets one line below,
+# in the same order as in Checks. Keep the two lists in step.
+#
+# Disabled on purpose:
+#   -*                                                  start from nothing; only the groups named in Checks are on
+#   -bugprone-easily-swappable-parameters               geometry/SLAM APIs take many same-typed doubles and Eigen types
+#   -bugprone-implicit-widening-of-multiplication-result  fires on every int * int used as an Eigen/cv index
+#   -bugprone-narrowing-conversions                     duplicates -Wconversion/-Wsign-conversion; noisy with cv::Mat/Eigen index types
+#   -clang-analyzer-optin.performance.Padding           struct padding advice; not useful for this code base
+#   -misc-const-correctness                             noisy with Eigen expression templates and auto; the compilers' warnings cover real cases
+#   -misc-include-cleaner                               fights umbrella headers (Eigen/Dense, opencv2/core.hpp, ceres/ceres.h)
+#   -misc-no-recursion                                  tree/graph traversals (covisibility, spanning tree) are legitimately recursive
+#   -misc-use-anonymous-namespace                       Google Benchmark's `static void BM_x(...)` + BENCHMARK() idiom uses file-static functions
+#   -modernize-avoid-c-arrays                           Ceres cost functors and OpenCV APIs are built on raw `const T*` and C arrays
+#   -modernize-use-nodiscard                            would tag every const getter; [[nodiscard]] is added by hand where it matters
+#   -modernize-use-trailing-return-type                 style preference, not used by this code base
+#   -performance-enum-size                              shrinking enum underlying types brings nothing here
+#   -readability-braces-around-statements               Google style allows brace-less one-line if statements
+#   -readability-function-cognitive-complexity          SLAM algorithms (tracking, BA setup) are long by nature; revisit later
+#   -readability-function-size                          same reason as cognitive complexity
+#   -readability-identifier-length                      math code uses short names: p, q, R, t, xi, K, T
+#   -readability-identifier-naming                      not enforced yet: the naming convention is still undecided
+#   -readability-magic-numbers                          camera intrinsics, thresholds and Eigen sizes appear as literals in numerical code
+#   -readability-math-missing-parentheses               a * b + c is clear in numerical code and clang-format already spaces it
+#   -readability-named-parameter                        unnamed unused parameters are normal (Ceres functors, overrides)
+#   -readability-suspicious-call-argument               guesses swapped arguments from names; false positives with p/q, x/y, a/b
+#   -readability-uppercase-literal-suffix               1.0f is fine, and the compilers already catch the real traps
+#
+# cppcoreguidelines-* is NOT enabled as a group, only the listed members. The rest are left out because:
+#   pro-bounds-*, pro-type-vararg      Ceres/OpenCV APIs take raw pointers and gtest/benchmark macros use varargs
+#   owning-memory                       Ceres takes ownership of `new`-ed cost functions (AddResidualBlock)
+#   avoid-non-const-global-variables    TEST() and BENCHMARK() macros register static objects
+#   avoid-magic-numbers, macro-usage    same as readability-magic-numbers; gtest and benchmark are macro based
+#   non-private-member-variables-in-classes  plain structs (cost functors, parameter bundles) are fine; see
+#                                       misc-non-private-member-variables-in-classes and its option below
+#   avoid-goto                          gtest's EXPECT_THROW and friends expand to goto
+Checks: >-
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-narrowing-conversions,
+  clang-analyzer-*,
+  -clang-analyzer-optin.performance.Padding,
+  cppcoreguidelines-init-variables,
+  cppcoreguidelines-misleading-capture-default-by-value,
+  cppcoreguidelines-missing-std-forward,
+  cppcoreguidelines-no-malloc,
+  cppcoreguidelines-prefer-member-initializer,
+  cppcoreguidelines-pro-type-member-init,
+  cppcoreguidelines-pro-type-const-cast,
+  cppcoreguidelines-rvalue-reference-param-not-moved,
+  cppcoreguidelines-slicing,
+  cppcoreguidelines-special-member-functions,
+  cppcoreguidelines-virtual-class-destructor,
+  misc-*,
+  -misc-const-correctness,
+  -misc-include-cleaner,
+  -misc-no-recursion,
+  -misc-use-anonymous-namespace,
+  modernize-*,
+  -modernize-avoid-c-arrays,
+  -modernize-use-nodiscard,
+  -modernize-use-trailing-return-type,
+  performance-*,
+  -performance-enum-size,
+  readability-*,
+  -readability-braces-around-statements,
+  -readability-function-cognitive-complexity,
+  -readability-function-size,
+  -readability-identifier-length,
+  -readability-identifier-naming,
+  -readability-magic-numbers,
+  -readability-math-missing-parentheses,
+  -readability-named-parameter,
+  -readability-suspicious-call-argument,
+  -readability-uppercase-literal-suffix
+
+# Empty on purpose: clang-tidy is not run in CI yet. Fill it in (for example bugprone-*, clang-analyzer-*) once it is.
+WarningsAsErrors: ''
+
+# Only this project's own headers: <root>/src, <root>/tests, <root>/benchmarks. The project root folder is itself called
+# "src" (so the library code is <root>/src/src/...), which is why the pattern needs "src/src". Matching is against the
+# full path, with either slash. Third-party headers (vcpkg_installed, build/, _deps) never match: they are not under
+# a "src/(src|tests|benchmarks)/" folder.
+HeaderFilterRegex: '[/\\]src[/\\](src|tests|benchmarks)[/\\]'
+SystemHeaders: false
+
+# Apply the .clang-format file to any fix-its.
+FormatStyle: file
+
+CheckOptions:
+  # Plain structs (all members public, e.g. Ceres cost functors) are fine; only mixed public/private classes are flagged.
+  - key: misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic
+    value: true
+  # A lone `~T() = default;` does not force the rule of five; deleting copy needs no explicit move declarations.
+  - key: cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor
+    value: true
+  - key: cppcoreguidelines-special-member-functions.AllowMissingMoveFunctionsWhenCopyIsDeleted
+    value: true
+  # Google style writes `int x = 0;` for default member initializers.
+  - key: modernize-use-default-member-init.UseAssignment
+    value: true
+  # `if (ptr)` is idiomatic; `if (n)` on an integer is not.
+  - key: readability-implicit-bool-conversion.AllowPointerConditions
+    value: true
+  - key: readability-implicit-bool-conversion.AllowIntegerConditions
+    value: false
+  # std::move on trivially copyable types (Eigen fixed-size vectors, Sophus poses) is harmless noise.
+  - key: performance-move-const-arg.CheckTriviallyCopyableMove
+    value: false

@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.preset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { preset: msvc-release, os: windows-2025 }
+          - { preset: clang-cl-release, os: windows-2025 }
+          - { preset: gcc-release, os: ubuntu-24.04 }
+          - { preset: clang-release, os: ubuntu-24.04 }
+          - { preset: linux-asan, os: ubuntu-24.04 }
+    env:
+      # vcpkg's default binary cache; actions/cache saves and restores it between runs.
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-binary-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux toolchain
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-14 g++-14 clang-18 pkg-config
+          # vcpkg ports need these to build (OpenCV, glog, ...).
+          sudo apt-get install -y autoconf automake libtool
+
+      # Pin vcpkg to the same commit as "builtin-baseline" in vcpkg.json.
+      - name: Install vcpkg at the pinned baseline
+        shell: bash
+        run: |
+          sha=$(grep -o '"builtin-baseline": *"[0-9a-f]*"' vcpkg.json | grep -o '[0-9a-f]\{40\}')
+          mkdir "$RUNNER_TEMP/vcpkg" && cd "$RUNNER_TEMP/vcpkg"
+          git init -q
+          git fetch -q --depth 1 https://github.com/microsoft/vcpkg "$sha"
+          git checkout -q FETCH_HEAD
+          if [ "$RUNNER_OS" = "Windows" ]; then ./bootstrap-vcpkg.bat -disableMetrics; else ./bootstrap-vcpkg.sh -disableMetrics; fi
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ matrix.os }}-${{ matrix.preset }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ matrix.os }}-${{ matrix.preset }}-
+
+      - name: Set up MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}

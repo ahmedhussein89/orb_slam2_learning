@@ -1,0 +1,19 @@
+---
+Language: Cpp
+BasedOnStyle: Google
+Standard: Latest
+ColumnLimit: 120
+IndentWidth: 2
+AccessModifierOffset: -1
+DerivePointerAlignment: false
+PointerAlignment: Left
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex: '^<[^.]+>$'      # C++ standard library
+    Priority: 4
+  - Regex: '^<.*\.(h|hpp)>$' # third-party and C headers
+    Priority: 3
+  - Regex: '^"'              # project headers
+    Priority: 2
+...

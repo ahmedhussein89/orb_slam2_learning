@@ -1,0 +1,13 @@
+# Build output and tool caches
+/build/
+/out/
+/vcpkg_installed/
+/.cache/
+/.vs/
+/.vscode/
+CMakeUserPresets.json
+compile_commands.json
+
+# Datasets and generated results (large, never commit)
+/data/
+*.tum
