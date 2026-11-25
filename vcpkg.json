@@ -1,0 +1,51 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "orb-slam2",
+  "version": "0.1.0",
+  "builtin-baseline": "8779f47d2db0785ee034b47fdfdcdb0e88b7010e",
+  "dependencies": [
+    {
+      "$comment": "core, imgproc, features2d and imgcodecs are always built; calib3d is a feature; png enables PNG decoding for EuRoC.",
+      "name": "opencv4",
+      "default-features": false,
+      "features": ["calib3d", "png"]
+    },
+    "eigen3",
+    "sophus",
+    {
+      "$comment": "eigensparse = Eigen's sparse solvers (needed for essential graph / global BA).",
+      "name": "ceres",
+      "features": ["eigensparse"]
+    },
+    "spdlog"
+  ],
+  "features": {
+    "viewer": {
+      "description": "OpenGL 3.3 core + Dear ImGui viewer",
+      "dependencies": [
+        {
+          "name": "imgui",
+          "features": ["glfw-binding", "opengl3-binding"]
+        },
+        "glfw3",
+        {
+          "$comment": "Needs the loader and the GL 3.3 API; verify when Phase 10 starts.",
+          "name": "glad",
+          "features": ["loader", "gl-api-33"]
+        }
+      ]
+    },
+    "tests": {
+      "description": "Unit tests",
+      "dependencies": ["gtest"]
+    },
+    "benchmarks": {
+      "description": "Micro-benchmarks",
+      "dependencies": ["benchmark"]
+    },
+    "profiling": {
+      "description": "Tracy profiler",
+      "dependencies": ["tracy"]
+    }
+  }
+}

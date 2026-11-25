@@ -1,0 +1,48 @@
+# ${CMAKE_SOURCE_DIR}/CMakeLists.txt
+cmake_minimum_required(VERSION 4.0)
+project(orb_slam2
+  VERSION 0.1.0
+  DESCRIPTION "Reimplementation of orb_slam2"
+  # C is enabled only so that imported targets with C_COMPILER_ID generator expressions
+  # (GKlib, pulled in by Ceres) see MSVC and do not add "m.lib" to the link line.
+  LANGUAGES C CXX
+)
+
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+# C++23 with no compiler extensions (roadmap section 2).
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+include(Sanitizers)        # ORB_SANITIZE: before any target and dependency, so they are instrumented too
+include(CompilerWarnings)  # orb_slam2::warnings: link PRIVATE to your targets
+
+# Each option needs the vcpkg manifest feature of the same name (VCPKG_MANIFEST_FEATURES; the presets set both).
+option(ORB_BUILD_TESTS "Build the gtest unit tests (vcpkg feature: tests)" OFF)
+option(ORB_BUILD_BENCHMARKS "Build the Google Benchmark micro-benchmarks (vcpkg feature: benchmarks)" OFF)
+
+find_package(OpenCV CONFIG REQUIRED COMPONENTS core imgproc features2d calib3d imgcodecs)
+find_package(Eigen3 CONFIG REQUIRED)
+find_package(Sophus CONFIG REQUIRED)
+find_package(Ceres CONFIG REQUIRED)
+# vcpkg's GKlib (pulled in by Ceres -> metis) links the C math library "m" unless the C compiler ID is MSVC.
+# clang-cl reports Clang, so on Windows there is no m.lib to link: drop it.
+if(WIN32 AND TARGET GKlib::GKlib)
+  set_property(TARGET GKlib::GKlib PROPERTY INTERFACE_LINK_LIBRARIES "")
+endif()
+find_package(spdlog CONFIG REQUIRED)
+
+enable_testing()
+
+add_subdirectory(src)
+
+if(ORB_BUILD_TESTS)
+  find_package(GTest CONFIG REQUIRED)
+  add_subdirectory(tests)
+endif()
+
+if(ORB_BUILD_BENCHMARKS)
+  find_package(benchmark CONFIG REQUIRED)
+  add_subdirectory(benchmarks)
+endif()
