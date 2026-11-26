@@ -3,10 +3,12 @@ include(GoogleTest)
 add_executable(orb_slam2_tests
   config_test.cpp
   core_test.cpp
+  io_test.cpp
   smoke_test.cpp
 )
 target_link_libraries(orb_slam2_tests PRIVATE
   orb_slam2::core
+  orb_slam2::io
   orb_slam2::warnings
   GTest::gtest_main
   Eigen3::Eigen
