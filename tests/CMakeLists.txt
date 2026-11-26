@@ -1,6 +1,7 @@
 include(GoogleTest)
 
 add_executable(orb_slam2_tests
+  config_test.cpp
   core_test.cpp
   smoke_test.cpp
 )
