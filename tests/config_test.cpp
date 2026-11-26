@@ -4,6 +4,8 @@
 
 #include <gtest/gtest.h>
 
+#include <Eigen/Core>
+#include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -147,6 +149,20 @@ std::string replace_once(std::string text, const std::string& from, const std::s
   return text;
 }
 
+// Frobenius norm of R^T R - I, built from column dot products. A transposed matrix product here makes
+// GCC 15 at -O3 report a false -Werror=null-dereference inside Eigen's headers.
+double orthogonality_error(const Eigen::Matrix3d& R) {
+  double sum_sq = 0.0;
+  for (Eigen::Index i = 0; i < 3; ++i) {
+    for (Eigen::Index j = 0; j < 3; ++j) {
+      const double expected = (i == j) ? 1.0 : 0.0;
+      const double diff = R.col(i).dot(R.col(j)) - expected;
+      sum_sq += diff * diff;
+    }
+  }
+  return std::sqrt(sum_sq);
+}
+
 // Loads `path` and checks the failure kind and offending key. Void, so ASSERT_* is allowed here.
 void expect_config_error(const std::filesystem::path& path, orb::ConfigErrorKind kind, const std::string& key) {
   const auto cfg = orb::load_config(path);
@@ -254,7 +270,7 @@ TEST_F(ConfigTest, LoadsEurocSettings) {
   EXPECT_NEAR(cfg->right.K(0, 2), 379.999, kTol);
   EXPECT_NEAR(cfg->right.P(0, 3), -47.90639384423901, kTol);
   EXPECT_NEAR(cfg->right.P(2, 2), 1.0, kTol);
-  EXPECT_NEAR((cfg->right.R.transpose() * cfg->right.R - Eigen::Matrix3d::Identity()).norm(), 0.0, 1e-9);
+  EXPECT_NEAR(orthogonality_error(cfg->right.R), 0.0, 1e-9);
 }
 
 TEST_F(ConfigTest, ReadsThDepthFromFileAndOptionalK3AndFourCoefficients) {
@@ -409,7 +425,7 @@ TEST_F(ConfigTest, SensorTBSIsRowMajorRigidTransform) {
   EXPECT_NEAR(t.z(), 0.00981073058949, 1e-12);
 
   const Eigen::Matrix3d R = sensor->T_BS.rotationMatrix();
-  EXPECT_NEAR((R.transpose() * R - Eigen::Matrix3d::Identity()).norm(), 0.0, 1e-12);
+  EXPECT_NEAR(orthogonality_error(R), 0.0, 1e-12);
   EXPECT_NEAR(R.determinant(), 1.0, 1e-12);
   // Row-major file data: first row of the file is first row of R, up to the quaternion normalisation (~1e-11).
   EXPECT_NEAR(R(0, 0), 0.0148655429818, 1e-8);
