@@ -381,10 +381,10 @@ Rectification = warping both images so matching points lie on the same image row
 
 **Tasks**
 
-- [ ] **[AGENT]** EuRoC loader (`src/io`): read `cam0/data.csv`, `cam1/data.csv`, pair images by timestamp (ns).
-- [ ] **[AGENT]** TUM trajectory writer (`src/io`).
-- [ ] **[AGENT]** Eval scripts in `tools/eval/`: evo commands + cam0 → body frame conversion using `T_BS`.
-- [ ] **[AGENT]** Config loader (`src/core`) using `cv::FileStorage`, returning `std::expected`.
+- [x] **[AGENT]** EuRoC loader (`src/io`): read `cam0/data.csv`, `cam1/data.csv`, pair images by timestamp (ns).
+- [x] **[AGENT]** TUM trajectory writer (`src/io`).
+- [x] **[AGENT]** Eval scripts in `tools/eval/`: evo commands + cam0 → body frame conversion using `T_BS`.
+- [x] **[AGENT]** Config loader (`src/core`) using `cv::FileStorage`, returning `std::expected`.
 - [ ] **[YOU]** Rectifier: build maps once with `cv::initUndistortRectifyMap`, then `cv::remap` per frame.
 - [ ] **[YOU]** `StereoCamera`: project, unproject, depth = bf / disparity.
 
@@ -677,10 +677,10 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 - [ ] gtest and Google Benchmark wiring
 
 ### Phase 1
-- [ ] EuRoC loader
-- [ ] TUM trajectory writer
-- [ ] Config loader (`cv::FileStorage` + `std::expected`)
-- [ ] Eval scripts (evo + cam0 → body frame via `T_BS`)
+- [x] EuRoC loader
+- [x] TUM trajectory writer
+- [x] Config loader (`cv::FileStorage` + `std::expected`)
+- [x] Eval scripts (evo + cam0 → body frame via `T_BS`)
 
 ### Phase 2
 - [ ] ORB extractor gtests (rotation invariance etc.)
