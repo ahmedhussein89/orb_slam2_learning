@@ -27,15 +27,17 @@ constexpr std::int64_t kT2 = 1403636579863555584;
 /// Creates a fresh temp directory per test and removes it afterwards.
 class IoTest : public ::testing::Test {
  protected:
+  const fs::path& root() const { return root_; }
+
   void SetUp() override {
     const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
     root_ = fs::temp_directory_path() / (std::string("orb_slam2_io_") + info->test_suite_name() + "_" + info->name());
-    fs::remove_all(root_);
-    fs::create_directories(root_);
+    fs::remove_all(root());
+    fs::create_directories(root());
   }
   void TearDown() override {
     std::error_code ec;
-    fs::remove_all(root_, ec);
+    fs::remove_all(root(), ec);
   }
 
   static void write_text(const fs::path& path, const std::string& content) {
@@ -54,7 +56,7 @@ class IoTest : public ::testing::Test {
 
   /// Layout: <root>/seq/mav0/cam{0,1}/{data.csv,data/}. The CSV bodies are given by the caller.
   fs::path make_sequence(const std::string& cam0_csv, const std::string& cam1_csv) const {
-    const fs::path seq = root_ / "seq";
+    const fs::path seq = root() / "seq";
     write_text(seq / "mav0" / "cam0" / "data.csv", cam0_csv);
     write_text(seq / "mav0" / "cam1" / "data.csv", cam1_csv);
     fs::create_directories(seq / "mav0" / "cam0" / "data");
@@ -68,6 +70,7 @@ class IoTest : public ::testing::Test {
     return text;
   }
 
+ private:
   fs::path root_;
 };
 
@@ -160,7 +163,7 @@ TEST_F(IoTest, EmptyCsvIsError) {
 }
 
 TEST_F(IoTest, MissingSequenceDirectoryIsError) {
-  auto pairs = orb::load_euroc_pairs(root_ / "does_not_exist");
+  auto pairs = orb::load_euroc_pairs(root() / "does_not_exist");
   ASSERT_FALSE(pairs.has_value());
   EXPECT_EQ(pairs.error().code, orb::IoErrc::NotFound);
   EXPECT_NE(pairs.error().message.find("does_not_exist"), std::string::npos) << pairs.error().message;
@@ -211,7 +214,7 @@ TEST_F(IoTest, MissingImageFileIsError) {
 }
 
 TEST_F(IoTest, UndecodableImageIsError) {
-  const fs::path file = root_ / "garbage.png";
+  const fs::path file = root() / "garbage.png";
   write_text(file, "this is not a png");
   auto image = orb::load_gray_image(file);
   ASSERT_FALSE(image.has_value());
@@ -279,7 +282,7 @@ TEST_F(IoTest, MissingCameraDirectoryIsError) {
 }
 
 TEST_F(IoTest, SequencePathThatIsAFileIsError) {
-  const fs::path file = root_ / "not_a_dir";
+  const fs::path file = root() / "not_a_dir";
   write_text(file, "x");
   auto pairs = orb::load_euroc_pairs(file);
   ASSERT_FALSE(pairs.has_value());
@@ -303,8 +306,8 @@ TEST_F(IoTest, LoadsDifferentFilenamesPerCamera) {
 }
 
 TEST_F(IoTest, DirectoryInsteadOfImageFileIsNotFound) {
-  fs::create_directories(root_ / "dir.png");
-  auto image = orb::load_gray_image(root_ / "dir.png");
+  fs::create_directories(root() / "dir.png");
+  auto image = orb::load_gray_image(root() / "dir.png");
   ASSERT_FALSE(image.has_value());
   EXPECT_EQ(image.error().code, orb::IoErrc::NotFound);
 }
@@ -321,7 +324,7 @@ TEST_F(IoTest, MissingRightImageIsErrorWhenLeftExists) {
 }
 
 TEST_F(IoTest, LoadsAlreadyGrayscaleImage) {
-  const fs::path file = root_ / "gray.png";
+  const fs::path file = root() / "gray.png";
   const cv::Mat gray(3, 5, CV_8UC1, cv::Scalar(123));
   ASSERT_TRUE(cv::imwrite(file.string(), gray));
   auto image = orb::load_gray_image(file);
@@ -349,11 +352,13 @@ TEST(TumWriter, IdentityLineFormat) {
 
 TEST_F(IoTest, TumFileRoundTrip) {
   const std::vector<orb::TimedPose> trajectory = {
-      {kT0, Sophus::SE3d()},
-      {kT1, Sophus::SE3d(Sophus::SO3d::exp(Eigen::Vector3d(0.1, -0.2, 0.3)), Eigen::Vector3d(1.5, -2.25, 3.125))},
-      {kT2, Sophus::SE3d(Sophus::SO3d::exp(Eigen::Vector3d(-1.0, 0.5, 2.0)), Eigen::Vector3d(-10.0, 0.001, 42.0))},
+      {.timestamp_ns = kT0, .pose = Sophus::SE3d()},
+      {.timestamp_ns = kT1,
+       .pose = Sophus::SE3d(Sophus::SO3d::exp(Eigen::Vector3d(0.1, -0.2, 0.3)), Eigen::Vector3d(1.5, -2.25, 3.125))},
+      {.timestamp_ns = kT2,
+       .pose = Sophus::SE3d(Sophus::SO3d::exp(Eigen::Vector3d(-1.0, 0.5, 2.0)), Eigen::Vector3d(-10.0, 0.001, 42.0))},
   };
-  const fs::path path = root_ / "traj.tum";
+  const fs::path path = root() / "traj.tum";
   auto written = orb::write_tum_trajectory(path, trajectory);
   ASSERT_TRUE(written.has_value()) << written.error().message;
 
@@ -381,7 +386,7 @@ TEST_F(IoTest, TumFileRoundTrip) {
 }
 
 TEST_F(IoTest, TumEmptyTrajectoryWritesEmptyFile) {
-  const fs::path path = root_ / "empty.tum";
+  const fs::path path = root() / "empty.tum";
   auto written = orb::write_tum_trajectory(path, std::vector<orb::TimedPose>{});
   ASSERT_TRUE(written.has_value()) << written.error().message;
   EXPECT_TRUE(fs::exists(path));
@@ -389,7 +394,7 @@ TEST_F(IoTest, TumEmptyTrajectoryWritesEmptyFile) {
 }
 
 TEST_F(IoTest, TumWriteToMissingDirectoryIsError) {
-  auto written = orb::write_tum_trajectory(root_ / "no_such_dir" / "traj.tum", std::vector<orb::TimedPose>{});
+  auto written = orb::write_tum_trajectory(root() / "no_such_dir" / "traj.tum", std::vector<orb::TimedPose>{});
   ASSERT_FALSE(written.has_value());
   EXPECT_EQ(written.error().code, orb::IoErrc::OpenFailed);
 }
@@ -430,9 +435,9 @@ TEST(TumWriter, LineHasEightSpaceSeparatedFieldsAndNoNewline) {
 }
 
 TEST_F(IoTest, TumOverwritesExistingFile) {
-  const fs::path path = root_ / "traj.tum";
+  const fs::path path = root() / "traj.tum";
   write_text(path, "old content that is much longer than the new content will be\nsecond old line\n");
-  const std::vector<orb::TimedPose> trajectory = {{kT0, Sophus::SE3d()}};
+  const std::vector<orb::TimedPose> trajectory = {{.timestamp_ns = kT0, .pose = Sophus::SE3d()}};
   auto written = orb::write_tum_trajectory(path, trajectory);
   ASSERT_TRUE(written.has_value()) << written.error().message;
 
@@ -444,8 +449,10 @@ TEST_F(IoTest, TumOverwritesExistingFile) {
 
 TEST_F(IoTest, TumKeepsGivenOrderAndOneLinePerPose) {
   // Deliberately not sorted: the writer must not reorder.
-  const std::vector<orb::TimedPose> trajectory = {{kT2, Sophus::SE3d()}, {kT0, Sophus::SE3d()}, {kT1, Sophus::SE3d()}};
-  const fs::path path = root_ / "order.tum";
+  const std::vector<orb::TimedPose> trajectory = {{.timestamp_ns = kT2, .pose = Sophus::SE3d()},
+                                                  {.timestamp_ns = kT0, .pose = Sophus::SE3d()},
+                                                  {.timestamp_ns = kT1, .pose = Sophus::SE3d()}};
+  const fs::path path = root() / "order.tum";
   auto written = orb::write_tum_trajectory(path, trajectory);
   ASSERT_TRUE(written.has_value()) << written.error().message;
 
@@ -459,7 +466,7 @@ TEST_F(IoTest, TumKeepsGivenOrderAndOneLinePerPose) {
 }
 
 TEST_F(IoTest, TumWriteToDirectoryPathIsError) {
-  auto written = orb::write_tum_trajectory(root_, std::vector<orb::TimedPose>{});
+  auto written = orb::write_tum_trajectory(root(), std::vector<orb::TimedPose>{});
   ASSERT_FALSE(written.has_value());
   EXPECT_EQ(written.error().code, orb::IoErrc::OpenFailed);
 }

@@ -184,25 +184,28 @@ std::string sensor_with_tbs(const std::string& data_value) {
 
 class ConfigTest : public testing::Test {
  protected:
+  const std::filesystem::path& dir() const { return dir_; }
+
   void SetUp() override {
     dir_ = std::filesystem::temp_directory_path() /
            (std::string("orb_config_test_") + testing::UnitTest::GetInstance()->current_test_info()->name());
-    std::filesystem::remove_all(dir_);
-    std::filesystem::create_directories(dir_);
+    std::filesystem::remove_all(dir());
+    std::filesystem::create_directories(dir());
   }
 
   void TearDown() override {
     std::error_code ec;
-    std::filesystem::remove_all(dir_, ec);
+    std::filesystem::remove_all(dir(), ec);
   }
 
   std::filesystem::path write(const std::string& name, const std::string& content) const {
-    const auto path = dir_ / name;
+    const auto path = dir() / name;
     std::ofstream out(path, std::ios::binary);
     out << content;
     return path;
   }
 
+ private:
   std::filesystem::path dir_;
 };
 
@@ -267,14 +270,14 @@ TEST_F(ConfigTest, ReadsThDepthFromFileAndOptionalK3AndFourCoefficients) {
 }
 
 TEST_F(ConfigTest, MissingFileIsFileNotOpen) {
-  const auto cfg = orb::load_config(dir_ / "does_not_exist.yaml");
+  const auto cfg = orb::load_config(dir() / "does_not_exist.yaml");
   ASSERT_FALSE(cfg.has_value());
   EXPECT_EQ(cfg.error().kind, orb::ConfigErrorKind::FileNotOpen);
   EXPECT_NE(cfg.error().message.find("does_not_exist.yaml"), std::string::npos);
 }
 
 TEST_F(ConfigTest, DirectoryIsFileNotOpen) {
-  const auto cfg = orb::load_config(dir_);
+  const auto cfg = orb::load_config(dir());
   ASSERT_FALSE(cfg.has_value());
   EXPECT_EQ(cfg.error().kind, orb::ConfigErrorKind::FileNotOpen);
 }
@@ -420,7 +423,7 @@ TEST_F(ConfigTest, SensorTBSIsRowMajorRigidTransform) {
 }
 
 TEST_F(ConfigTest, SensorMissingFileIsFileNotOpen) {
-  const auto sensor = orb::load_sensor_config(dir_ / "nope.yaml");
+  const auto sensor = orb::load_sensor_config(dir() / "nope.yaml");
   ASSERT_FALSE(sensor.has_value());
   EXPECT_EQ(sensor.error().kind, orb::ConfigErrorKind::FileNotOpen);
 }
@@ -512,20 +515,22 @@ TEST_F(ConfigTest, NonPositiveRequiredValuesAreInvalid) {
     const char* key;
   };
   const Case cases[] = {
-      {"Camera.fx: 435.2046959714599", "Camera.fx: 0", "Camera.fx"},
-      {"Camera.fy: 435.2046959714599", "Camera.fy: -1.5", "Camera.fy"},
-      {"Camera.width: 752", "Camera.width: -752", "Camera.width"},
-      {"Camera.height: 480", "Camera.height: 0", "Camera.height"},
-      {"Camera.fps: 20.0", "Camera.fps: 0.0", "Camera.fps"},
-      {"Camera.bf: 47.90639384423901", "Camera.bf: 0", "Camera.bf"},
-      {"ThDepth: 35", "ThDepth: 0", "ThDepth"},
-      {"LEFT.width: 752", "LEFT.width: 0", "LEFT.width"},
-      {"RIGHT.height: 480", "RIGHT.height: -1", "RIGHT.height"},
-      {"ORBextractor.nFeatures: 1200", "ORBextractor.nFeatures: 0", "ORBextractor.nFeatures"},
-      {"ORBextractor.scaleFactor: 1.2", "ORBextractor.scaleFactor: 1.0", "ORBextractor.scaleFactor"},
-      {"ORBextractor.nLevels: 8", "ORBextractor.nLevels: 0", "ORBextractor.nLevels"},
-      {"ORBextractor.iniThFAST: 20", "ORBextractor.iniThFAST: 0", "ORBextractor.iniThFAST"},
-      {"ORBextractor.minThFAST: 7", "ORBextractor.minThFAST: 0", "ORBextractor.minThFAST"},
+      {.from = "Camera.fx: 435.2046959714599", .to = "Camera.fx: 0", .key = "Camera.fx"},
+      {.from = "Camera.fy: 435.2046959714599", .to = "Camera.fy: -1.5", .key = "Camera.fy"},
+      {.from = "Camera.width: 752", .to = "Camera.width: -752", .key = "Camera.width"},
+      {.from = "Camera.height: 480", .to = "Camera.height: 0", .key = "Camera.height"},
+      {.from = "Camera.fps: 20.0", .to = "Camera.fps: 0.0", .key = "Camera.fps"},
+      {.from = "Camera.bf: 47.90639384423901", .to = "Camera.bf: 0", .key = "Camera.bf"},
+      {.from = "ThDepth: 35", .to = "ThDepth: 0", .key = "ThDepth"},
+      {.from = "LEFT.width: 752", .to = "LEFT.width: 0", .key = "LEFT.width"},
+      {.from = "RIGHT.height: 480", .to = "RIGHT.height: -1", .key = "RIGHT.height"},
+      {.from = "ORBextractor.nFeatures: 1200", .to = "ORBextractor.nFeatures: 0", .key = "ORBextractor.nFeatures"},
+      {.from = "ORBextractor.scaleFactor: 1.2",
+       .to = "ORBextractor.scaleFactor: 1.0",
+       .key = "ORBextractor.scaleFactor"},
+      {.from = "ORBextractor.nLevels: 8", .to = "ORBextractor.nLevels: 0", .key = "ORBextractor.nLevels"},
+      {.from = "ORBextractor.iniThFAST: 20", .to = "ORBextractor.iniThFAST: 0", .key = "ORBextractor.iniThFAST"},
+      {.from = "ORBextractor.minThFAST: 7", .to = "ORBextractor.minThFAST: 0", .key = "ORBextractor.minThFAST"},
   };
   for (const auto& c : cases) {
     SCOPED_TRACE(c.key);
@@ -803,7 +808,7 @@ TEST_F(ConfigTest, SensorLoadErrorNamesTheFile) {
 }
 
 TEST_F(ConfigTest, SensorDirectoryIsFileNotOpen) {
-  const auto sensor = orb::load_sensor_config(dir_);
+  const auto sensor = orb::load_sensor_config(dir());
   ASSERT_FALSE(sensor.has_value());
   EXPECT_EQ(sensor.error().kind, orb::ConfigErrorKind::FileNotOpen);
 }
