@@ -17,6 +17,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(Sanitizers)        # ORB_SANITIZE: before any target and dependency, so they are instrumented too
 include(CompilerWarnings)  # orb_slam2::warnings: link PRIVATE to your targets
+include(CopyCompileCommands)  # copies build/<preset>/compile_commands.json to the source root (ORB_COPY_COMPILE_COMMANDS)
 
 # Each option needs the vcpkg manifest feature of the same name (VCPKG_MANIFEST_FEATURES; the presets set both).
 option(ORB_BUILD_TESTS "Build the gtest unit tests (vcpkg feature: tests)" OFF)
