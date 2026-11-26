@@ -353,21 +353,21 @@ Size scale: **S** (small) < **M** (medium) < **L** (large) < **XL** (extra large
 
 **Tasks**
 
-- [ ] **[AGENT]** `vcpkg.json` with pinned `builtin-baseline` and optional features `viewer`, `tests`, `benchmarks`, `profiling`.
-- [ ] **[AGENT]** `CMakePresets.json` with Ninja: configure presets for msvc, clang-cl, gcc, clang; debug and release.
-- [ ] **[AGENT]** ASan preset (ASan = AddressSanitizer, finds memory errors).
-- [ ] **[AGENT]** TSan preset on Linux only (TSan = ThreadSanitizer, finds data races).
-- [ ] **[AGENT]** Warnings-as-errors policy in `cmake/` (per compiler).
-- [ ] **[AGENT]** `.clang-format`.
-- [ ] **[AGENT]** GitHub Actions CI: Windows + Linux, with vcpkg binary caching.
-- [ ] **[AGENT]** Eigen 5 + Sophus + Ceres smoke test: compile **and run** a tiny program (e.g. a small Ceres problem over a Sophus `SE3d`). If it fails, add the Eigen 3.4.x `overrides` fallback.
-- [ ] **[AGENT]** Wire gtest (`tests/`) and Google Benchmark (`benchmarks/`).
-- [ ] **[YOU]** Review the presets and CI. Make sure you understand how to build locally.
+- [x] **[AGENT]** `vcpkg.json` with pinned `builtin-baseline` and optional features `viewer`, `tests`, `benchmarks`, `profiling`.
+- [x] **[AGENT]** `CMakePresets.json` with Ninja: configure presets for msvc, clang-cl, gcc, clang; debug and release.
+- [x] **[AGENT]** ASan preset (ASan = AddressSanitizer, finds memory errors).
+- [x] **[AGENT]** TSan preset on Linux only (TSan = ThreadSanitizer, finds data races).
+- [x] **[AGENT]** Warnings-as-errors policy in `cmake/` (per compiler).
+- [x] **[AGENT]** `.clang-format`.
+- [x] **[AGENT]** GitHub Actions CI: Windows + Linux, with vcpkg binary caching.
+- [x] **[AGENT]** Eigen 5 + Sophus + Ceres smoke test: compile **and run** a tiny program (e.g. a small Ceres problem over a Sophus `SE3d`). If it fails, add the Eigen 3.4.x `overrides` fallback.
+- [x] **[AGENT]** Wire gtest (`tests/`) and Google Benchmark (`benchmarks/`).
+- [x] **[YOU]** Review the presets and CI. Make sure you understand how to build locally.
 
 **Exit criteria**
 
 - [ ] CI is green on Windows and Linux.
-- [ ] Smoke test passes on both OSes.
+- [x] Smoke test passes on both OSes.
 
 ---
 
