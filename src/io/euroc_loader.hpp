@@ -12,14 +12,14 @@
 namespace orb {
 
 /// One synchronized stereo frame of an EuRoC sequence: where its images live. The images are not loaded.
-struct StereoPairPaths {
+struct StereoPairPaths final {
   std::int64_t timestamp_ns = 0;  ///< EuRoC timestamp in nanoseconds (the same for both cameras).
   std::filesystem::path left;     ///< <seq>/mav0/cam0/data/<file>
   std::filesystem::path right;    ///< <seq>/mav0/cam1/data/<file>
 };
 
 /// A loaded stereo frame: grayscale CV_8UC1 images.
-struct StereoImages {
+struct StereoImages final {
   cv::Mat left;
   cv::Mat right;
 };

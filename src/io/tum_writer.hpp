@@ -14,7 +14,7 @@ namespace orb {
 
 /// One trajectory sample: EuRoC timestamp (nanoseconds) and a pose. The pose is written as given, so pass the
 /// camera-to-world transform T_wc (position = camera center in the world frame) if that is what evo should read.
-struct TimedPose {
+struct TimedPose final {
   std::int64_t timestamp_ns = 0;
   Sophus::SE3d pose;
 };

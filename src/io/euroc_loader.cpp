@@ -102,13 +102,19 @@ std::expected<void, IoError> require_directory(const fs::path& dir, std::string_
 }  // namespace
 
 std::expected<std::vector<StereoPairPaths>, IoError> load_euroc_pairs(const fs::path& sequence_dir) {
-  if (auto ok = require_directory(sequence_dir, "sequence directory"); !ok) return std::unexpected(ok.error());
+  if (auto ok = require_directory(sequence_dir, "sequence directory"); !ok) {
+    return std::unexpected(ok.error());
+  }
 
   const fs::path cam0_dir = sequence_dir / "mav0" / "cam0";
   const fs::path cam1_dir = sequence_dir / "mav0" / "cam1";
   for (const fs::path* cam_dir : {&cam0_dir, &cam1_dir}) {
-    if (auto ok = require_directory(*cam_dir, "camera directory"); !ok) return std::unexpected(ok.error());
-    if (auto ok = require_directory(*cam_dir / "data", "image directory"); !ok) return std::unexpected(ok.error());
+    if (auto ok = require_directory(*cam_dir, "camera directory"); !ok) {
+      return std::unexpected(ok.error());
+    }
+    if (auto ok = require_directory(*cam_dir / "data", "image directory"); !ok) {
+      return std::unexpected(ok.error());
+    }
     std::error_code ec;
     if (!fs::is_regular_file(*cam_dir / "data.csv", ec)) {
       return make_error(IoErrc::NotFound, std::format("file not found: '{}'", (*cam_dir / "data.csv").string()));
@@ -116,9 +122,13 @@ std::expected<std::vector<StereoPairPaths>, IoError> load_euroc_pairs(const fs::
   }
 
   auto left = read_camera_csv(cam0_dir / "data.csv");
-  if (!left) return std::unexpected(left.error());
+  if (!left) {
+    return std::unexpected(left.error());
+  }
   auto right = read_camera_csv(cam1_dir / "data.csv");
-  if (!right) return std::unexpected(right.error());
+  if (!right) {
+    return std::unexpected(right.error());
+  }
 
   if (left->empty()) {
     return make_error(IoErrc::Malformed, std::format("no images listed in '{}'", (cam0_dir / "data.csv").string()));
@@ -132,7 +142,9 @@ std::expected<std::vector<StereoPairPaths>, IoError> load_euroc_pairs(const fs::
     const CsvEntry& l = (*left)[i];
     const CsvEntry& r = (*right)[j];
     if (l.timestamp_ns == r.timestamp_ns) {
-      pairs.push_back({l.timestamp_ns, cam0_dir / "data" / l.filename, cam1_dir / "data" / r.filename});
+      pairs.push_back({.timestamp_ns = l.timestamp_ns,
+                       .left = cam0_dir / "data" / l.filename,
+                       .right = cam1_dir / "data" / r.filename});
       ++i;
       ++j;
     } else if (l.timestamp_ns < r.timestamp_ns) {
