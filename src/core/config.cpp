@@ -99,7 +99,7 @@ class Reader {
     if (error_) return;
     const std::string text = kind == ConfigErrorKind::MissingKey ? "missing required key '" + key + "'"
                                                                  : "invalid value for key '" + key + "': " + what;
-    error_ = ConfigError{kind, key, text};
+    error_ = ConfigError{.kind = kind, .key = key, .message = text};
   }
 
   std::optional<cv::FileNode> find(const std::string& key) {
@@ -147,8 +147,7 @@ class Reader {
       return m;
     }
     m.data.reserve(expected);
-    for (cv::FileNodeIterator it = data.begin(); it != data.end(); ++it) {
-      const cv::FileNode item = *it;
+    for (const cv::FileNode item : data) {
       if (!item.isInt() && !item.isReal()) {
         fail(ConfigErrorKind::InvalidValue, key, "matrix data must be numbers");
         return m;
@@ -223,7 +222,7 @@ std::expected<Config, ConfigError> read_config(const cv::FileStorage& fs) {
 std::expected<Config, ConfigError> load_config(const std::filesystem::path& path) {
   const std::string name = path.string();
   const auto fail = [&name](ConfigErrorKind kind, const std::string& why) {
-    return std::unexpected(ConfigError{kind, {}, name + ": " + why});
+    return std::unexpected(ConfigError{.kind = kind, .key = {}, .message = name + ": " + why});
   };
 
   std::error_code ec;

@@ -32,13 +32,14 @@ std::string_view trim(std::string_view text) {
 }
 
 std::unexpected<IoError> make_error(IoErrc code, std::string message) {
-  return std::unexpected(IoError{code, std::move(message)});
+  return std::unexpected(IoError{.code = code, .message = std::move(message)});
 }
 
 bool parse_int64(std::string_view text, std::int64_t& value) {
   if (text.empty()) return false;
-  const char* const end = text.data() + text.size();
-  const auto [ptr, ec] = std::from_chars(text.data(), end, value);
+  const char* const begin = text.data();
+  const char* const end = begin + text.size();
+  const auto [ptr, ec] = std::from_chars(begin, end, value);
   return ec == std::errc{} && ptr == end;
 }
 
@@ -70,7 +71,7 @@ std::expected<std::vector<CsvEntry>, IoError> read_camera_csv(const fs::path& cs
       return make_error(IoErrc::Malformed, std::format("{}:{}: invalid timestamp '{}' (expected integer nanoseconds)",
                                                        csv_path.string(), line_number, timestamp_text));
     }
-    if (filename.empty() || filename.find(',') != std::string_view::npos) {
+    if (filename.empty() || filename.contains(',')) {
       return make_error(IoErrc::Malformed,
                         std::format("{}:{}: invalid filename '{}'", csv_path.string(), line_number, filename));
     }
@@ -183,7 +184,7 @@ std::expected<StereoImages, IoError> load_stereo_images(const StereoPairPaths& p
   if (!left) return std::unexpected(left.error());
   auto right = load_gray_image(pair.right);
   if (!right) return std::unexpected(right.error());
-  return StereoImages{std::move(*left), std::move(*right)};
+  return StereoImages{.left = std::move(*left), .right = std::move(*right)};
 }
 
 }  // namespace orb

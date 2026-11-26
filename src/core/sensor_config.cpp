@@ -51,13 +51,13 @@ std::vector<Line> split_lines(std::string_view text) {
     std::string trimmed = trim(raw);
     if (trimmed.empty()) continue;
     const std::size_t indent = raw.find_first_not_of(" \t");
-    lines.push_back(Line{indent, std::move(trimmed)});
+    lines.push_back(Line{.indent = indent, .text = std::move(trimmed)});
   }
   return lines;
 }
 
 ConfigError make_error(ConfigErrorKind kind, const std::string& key, const std::string& message) {
-  return ConfigError{kind, key, message};
+  return ConfigError{.kind = kind, .key = key, .message = message};
 }
 
 std::unexpected<ConfigError> missing(const std::string& key) {
@@ -79,7 +79,7 @@ std::optional<std::string> find_value(const std::vector<Line>& lines, const std:
     if (!line.text.starts_with(prefix)) continue;
     std::string value = trim(std::string_view(line.text).substr(prefix.size()));
     if (value.starts_with('[')) {
-      for (std::size_t j = i + 1; value.find(']') == std::string::npos && j < lines.size(); ++j) {
+      for (std::size_t j = i + 1; !value.contains(']') && j < lines.size(); ++j) {
         value += ' ';
         value += lines[j].text;
       }

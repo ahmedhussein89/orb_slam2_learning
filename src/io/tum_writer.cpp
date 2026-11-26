@@ -26,14 +26,16 @@ std::expected<void, IoError> write_tum_trajectory(const std::filesystem::path& p
                                                   std::span<const TimedPose> trajectory) {
   std::ofstream out(path, std::ios::out | std::ios::trunc);
   if (!out.is_open()) {
-    return std::unexpected(IoError{IoErrc::OpenFailed, std::format("cannot open '{}' for writing", path.string())});
+    return std::unexpected(
+        IoError{.code = IoErrc::OpenFailed, .message = std::format("cannot open '{}' for writing", path.string())});
   }
   for (const TimedPose& sample : trajectory) {
     out << format_tum_line(sample.timestamp_ns, sample.pose) << '\n';
   }
   out.flush();
   if (!out) {
-    return std::unexpected(IoError{IoErrc::OpenFailed, std::format("write error on '{}'", path.string())});
+    return std::unexpected(
+        IoError{.code = IoErrc::OpenFailed, .message = std::format("write error on '{}'", path.string())});
   }
   return {};
 }
