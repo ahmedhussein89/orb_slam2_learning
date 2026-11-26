@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 namespace {
@@ -144,6 +145,41 @@ std::string replace_once(std::string text, const std::string& from, const std::s
   EXPECT_NE(pos, std::string::npos) << "test setup: '" << from << "' not found";
   if (pos != std::string::npos) text.replace(pos, from.size(), to);
   return text;
+}
+
+// Loads `path` and checks the failure kind and offending key. Void, so ASSERT_* is allowed here.
+void expect_config_error(const std::filesystem::path& path, orb::ConfigErrorKind kind, const std::string& key) {
+  const auto cfg = orb::load_config(path);
+  ASSERT_FALSE(cfg.has_value()) << "expected an error for key '" << key << "'";
+  EXPECT_EQ(cfg.error().kind, kind) << cfg.error().message;
+  EXPECT_EQ(cfg.error().key, key) << cfg.error().message;
+}
+
+void expect_sensor_error(const std::string& text, orb::ConfigErrorKind kind, const std::string& key) {
+  const auto sensor = orb::parse_sensor_config(text);
+  ASSERT_FALSE(sensor.has_value()) << "expected an error for key '" << key << "'";
+  EXPECT_EQ(sensor.error().kind, kind) << sensor.error().message;
+  EXPECT_EQ(sensor.error().key, key) << sensor.error().message;
+}
+
+// The LEFT.K block of kEurocYaml, so tests can swap in a broken body.
+constexpr const char* kLeftK =
+    "LEFT.K: !!opencv-matrix\n   rows: 3\n   cols: 3\n   dt: d\n"
+    "   data: [458.654, 0.0, 367.215, 0.0, 457.296, 248.375, 0.0, 0.0, 1.0]";
+
+std::string euroc_with_left_k_body(const std::string& body) {
+  return replace_once(kEurocYaml, kLeftK, "LEFT.K: !!opencv-matrix\n" + body);
+}
+
+// kSensorYaml without its T_BS block: everything from the "Camera specific" comment on.
+std::string sensor_tail() {
+  const std::string text = kSensorYaml;
+  return text.substr(text.find("# Camera specific"));
+}
+
+// kSensorYaml with the T_BS `data:` value replaced by `data_value` (a flow list or anything else).
+std::string sensor_with_tbs(const std::string& data_value) {
+  return "T_BS:\n  cols: 4\n  rows: 4\n  data: " + data_value + "\n\n" + sensor_tail();
 }
 
 class ConfigTest : public testing::Test {
@@ -438,6 +474,347 @@ TEST_F(ConfigTest, SensorToleratesCrlfLineEndings) {
   ASSERT_TRUE(sensor.has_value()) << sensor.error().message;
   EXPECT_EQ(sensor->width, 752);
   EXPECT_EQ(sensor->camera_model, "pinhole");
+}
+
+// =====================================================================================================================
+// config.cpp: additional coverage
+// =====================================================================================================================
+
+TEST_F(ConfigTest, RgbFlagZeroMeansBgr) {
+  const auto cfg = orb::load_config(write("EuRoC.yaml", replace_once(kEurocYaml, "Camera.RGB: 1", "Camera.RGB: 0")));
+  ASSERT_TRUE(cfg.has_value()) << cfg.error().message;
+  EXPECT_FALSE(cfg->camera.rgb);
+}
+
+TEST_F(ConfigTest, ReadsDistortionCoefficients) {
+  const std::string text = replace_once(kEurocYaml, "Camera.k1: 0.0\nCamera.k2: 0.0\nCamera.p1: 0.0\nCamera.p2: 0.0",
+                                        "Camera.k1: -0.1\nCamera.k2: 0.2\nCamera.p1: 0.003\nCamera.p2: -0.004");
+  const auto cfg = orb::load_config(write("EuRoC.yaml", text));
+  ASSERT_TRUE(cfg.has_value()) << cfg.error().message;
+  EXPECT_NEAR(cfg->camera.k1, -0.1, kTol);
+  EXPECT_NEAR(cfg->camera.k2, 0.2, kTol);
+  EXPECT_NEAR(cfg->camera.p1, 0.003, kTol);
+  EXPECT_NEAR(cfg->camera.p2, -0.004, kTol);
+}
+
+TEST_F(ConfigTest, IgnoresViewerAndUnknownKeys) {
+  std::string text = replace_once(kEurocYaml, "Viewer.KeyFrameSize: 0.05\n", "");
+  text += "Some.UnknownKey: hello\n";
+  const auto cfg = orb::load_config(write("EuRoC.yaml", text));
+  ASSERT_TRUE(cfg.has_value()) << cfg.error().message;
+  EXPECT_EQ(cfg->orb.n_features, 1200);
+}
+
+TEST_F(ConfigTest, NonPositiveRequiredValuesAreInvalid) {
+  struct Case {
+    const char* from;
+    const char* to;
+    const char* key;
+  };
+  const Case cases[] = {
+      {"Camera.fx: 435.2046959714599", "Camera.fx: 0", "Camera.fx"},
+      {"Camera.fy: 435.2046959714599", "Camera.fy: -1.5", "Camera.fy"},
+      {"Camera.width: 752", "Camera.width: -752", "Camera.width"},
+      {"Camera.height: 480", "Camera.height: 0", "Camera.height"},
+      {"Camera.fps: 20.0", "Camera.fps: 0.0", "Camera.fps"},
+      {"Camera.bf: 47.90639384423901", "Camera.bf: 0", "Camera.bf"},
+      {"ThDepth: 35", "ThDepth: 0", "ThDepth"},
+      {"LEFT.width: 752", "LEFT.width: 0", "LEFT.width"},
+      {"RIGHT.height: 480", "RIGHT.height: -1", "RIGHT.height"},
+      {"ORBextractor.nFeatures: 1200", "ORBextractor.nFeatures: 0", "ORBextractor.nFeatures"},
+      {"ORBextractor.scaleFactor: 1.2", "ORBextractor.scaleFactor: 1.0", "ORBextractor.scaleFactor"},
+      {"ORBextractor.nLevels: 8", "ORBextractor.nLevels: 0", "ORBextractor.nLevels"},
+      {"ORBextractor.iniThFAST: 20", "ORBextractor.iniThFAST: 0", "ORBextractor.iniThFAST"},
+      {"ORBextractor.minThFAST: 7", "ORBextractor.minThFAST: 0", "ORBextractor.minThFAST"},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.key);
+    expect_config_error(write("EuRoC.yaml", replace_once(kEurocYaml, c.from, c.to)), orb::ConfigErrorKind::InvalidValue,
+                        c.key);
+  }
+}
+
+TEST_F(ConfigTest, MissingSideKeyNamesTheKey) {
+  expect_config_error(write("EuRoC.yaml", replace_once(kEurocYaml, "LEFT.height: 480\n", "")),
+                      orb::ConfigErrorKind::MissingKey, "LEFT.height");
+}
+
+TEST_F(ConfigTest, OptionalK3WithWrongTypeIsInvalid) {
+  const std::string text = replace_once(kEurocYaml, "ThDepth: 35", "ThDepth: 35\nCamera.k3: abc");
+  expect_config_error(write("EuRoC.yaml", text), orb::ConfigErrorKind::InvalidValue, "Camera.k3");
+}
+
+TEST_F(ConfigTest, ReportsTheFirstProblemOnly) {
+  // Camera.fx is read before Camera.bf, so its error wins even though both are broken.
+  std::string text = replace_once(kEurocYaml, "Camera.fx: 435.2046959714599", "Camera.fx: abc");
+  text = replace_once(text, "Camera.bf: 47.90639384423901\n", "");
+  expect_config_error(write("EuRoC.yaml", text), orb::ConfigErrorKind::InvalidValue, "Camera.fx");
+}
+
+TEST_F(ConfigTest, ErrorMessageNamesFileAndKey) {
+  const auto path = write("my_settings.yaml", replace_once(kEurocYaml, "ThDepth: 35\n", ""));
+  const auto cfg = orb::load_config(path);
+  ASSERT_FALSE(cfg.has_value());
+  EXPECT_NE(cfg.error().message.find("my_settings.yaml"), std::string::npos) << cfg.error().message;
+  EXPECT_NE(cfg.error().message.find("ThDepth"), std::string::npos) << cfg.error().message;
+}
+
+TEST_F(ConfigTest, MalformedFileFailsAndNamesTheFile) {
+  const auto cfg = orb::load_config(write("broken.yaml", "%YAML:1.0\nCamera.fx: [1, 2\n  : : }{\n"));
+  ASSERT_FALSE(cfg.has_value());
+  EXPECT_NE(cfg.error().kind, orb::ConfigErrorKind::FileNotOpen);
+  EXPECT_NE(cfg.error().message.find("broken.yaml"), std::string::npos) << cfg.error().message;
+}
+
+TEST_F(ConfigTest, BrokenMatrixBodiesAreInvalidValue) {
+  const char* const bodies[] = {
+      // rows and cols missing
+      "   dt: d\n   data: [1, 0, 0, 0, 1, 0, 0, 0, 1]",
+      // data missing
+      "   rows: 3\n   cols: 3\n   dt: d",
+      // data is a scalar, not a sequence
+      "   rows: 3\n   cols: 3\n   dt: d\n   data: 7",
+      // rows not an integer
+      "   rows: 3.5\n   cols: 3\n   dt: d\n   data: [1, 0, 0, 0, 1, 0, 0, 0, 1]",
+      // zero rows
+      "   rows: 0\n   cols: 3\n   dt: d\n   data: [1, 0, 0]",
+      // negative dimensions whose product matches the data length
+      "   rows: -3\n   cols: -3\n   dt: d\n   data: [1, 0, 0, 0, 1, 0, 0, 0, 1]",
+      // one entry is not a number
+      "   rows: 3\n   cols: 3\n   dt: d\n   data: [1, 0, 0, 0, abc, 0, 0, 0, 1]",
+  };
+  for (const char* body : bodies) {
+    SCOPED_TRACE(body);
+    expect_config_error(write("EuRoC.yaml", euroc_with_left_k_body(body)), orb::ConfigErrorKind::InvalidValue,
+                        "LEFT.K");
+  }
+}
+
+TEST_F(ConfigTest, MatrixWithoutOpencvTagIsAccepted) {
+  // A plain mapping with rows/cols/data is read the same way as `!!opencv-matrix`.
+  const std::string text = replace_once(kEurocYaml, kLeftK,
+                                        "LEFT.K:\n   rows: 3\n   cols: 3\n   dt: d\n   data: [458.654, 0.0, 367.215, "
+                                        "0.0, 457.296, 248.375, 0.0, 0.0, 1.0]");
+  const auto cfg = orb::load_config(write("EuRoC.yaml", text));
+  ASSERT_TRUE(cfg.has_value()) << cfg.error().message;
+  EXPECT_NEAR(cfg->left.K(1, 1), 457.296, kTol);
+}
+
+TEST_F(ConfigTest, DistortionAcceptsColumnVector) {
+  const std::string text = replace_once(kEurocYaml, "rows: 1\n   cols: 5\n   dt: d\n   data: [-0.28340811",
+                                        "rows: 5\n   cols: 1\n   dt: d\n   data: [-0.28340811");
+  const auto cfg = orb::load_config(write("EuRoC.yaml", text));
+  ASSERT_TRUE(cfg.has_value()) << cfg.error().message;
+  ASSERT_EQ(cfg->left.D.size(), 5U);
+  EXPECT_NEAR(cfg->left.D[1], 0.07395907, kTol);
+}
+
+TEST_F(ConfigTest, DistortionRejectsNonVectorShapeAndWrongCount) {
+  const std::string five =
+      "rows: 1\n   cols: 5\n   dt: d\n   data: [-0.28340811, 0.07395907, 0.00019359, 1.76187114e-05, 0.0]";
+  // 2x2 holds four values but is not a vector.
+  expect_config_error(
+      write("EuRoC.yaml",
+            replace_once(
+                kEurocYaml, five,
+                "rows: 2\n   cols: 2\n   dt: d\n   data: [-0.28340811, 0.07395907, 0.00019359, 1.76187114e-05]")),
+      orb::ConfigErrorKind::InvalidValue, "LEFT.D");
+  // Six coefficients (rational model) are not supported.
+  expect_config_error(
+      write("EuRoC.yaml",
+            replace_once(kEurocYaml, five,
+                         "rows: 1\n   cols: 6\n   dt: d\n   data: [-0.28, 0.07, 0.0002, 1.7e-05, 0.0, 0.0]")),
+      orb::ConfigErrorKind::InvalidValue, "LEFT.D");
+}
+
+// =====================================================================================================================
+// sensor_config.cpp: additional coverage
+// =====================================================================================================================
+
+TEST(SensorConfig, ParsesTextWithoutTrailingNewline) {
+  std::string text = kSensorYaml;
+  text.pop_back();
+  const auto sensor = orb::parse_sensor_config(text);
+  ASSERT_TRUE(sensor.has_value()) << sensor.error().message;
+  EXPECT_EQ(sensor->distortion_coefficients.size(), 4U);
+}
+
+TEST(SensorConfig, KeyOrderDoesNotMatter) {
+  std::string text = kSensorYaml;
+  const auto begin = text.find("T_BS:");
+  const auto end = text.find("# Camera specific");
+  const std::string block = text.substr(begin, end - begin);
+  text.erase(begin, end - begin);
+  text += block;  // T_BS is now the last block
+  const auto sensor = orb::parse_sensor_config(text);
+  ASSERT_TRUE(sensor.has_value()) << sensor.error().message;
+  EXPECT_NEAR(sensor->T_BS.translation().x(), -0.0216401454975, 1e-12);
+  EXPECT_EQ(sensor->width, 752);
+}
+
+TEST(SensorConfig, IdentityExtrinsics) {
+  const auto sensor = orb::parse_sensor_config(sensor_with_tbs("[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]"));
+  ASSERT_TRUE(sensor.has_value()) << sensor.error().message;
+  EXPECT_NEAR((sensor->T_BS.matrix() - Eigen::Matrix4d::Identity()).norm(), 0.0, 1e-12);
+}
+
+TEST(SensorConfig, ExtrinsicsAreRowMajorWithTranslationInLastColumn) {
+  // 90 degrees about z, translation (1, 2, 3).
+  const auto sensor = orb::parse_sensor_config(sensor_with_tbs("[0, -1, 0, 1,  1, 0, 0, 2,  0, 0, 1, 3,  0, 0, 0, 1]"));
+  ASSERT_TRUE(sensor.has_value()) << sensor.error().message;
+  EXPECT_NEAR((sensor->T_BS.translation() - Eigen::Vector3d(1.0, 2.0, 3.0)).norm(), 0.0, 1e-12);
+  // x axis of the sensor maps to the y axis of the body, then the translation is added.
+  EXPECT_NEAR((sensor->T_BS * Eigen::Vector3d(1.0, 0.0, 0.0) - Eigen::Vector3d(1.0, 3.0, 3.0)).norm(), 0.0, 1e-12);
+}
+
+TEST(SensorConfig, ExtrinsicsRejectInvalidMatrices) {
+  using orb::ConfigErrorKind;
+  const char* const bad[] = {
+      "[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0.5, 1]",   // last row is not [0 0 0 1]
+      "[-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]",    // orthonormal but a reflection (det = -1)
+      "[2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]",     // not orthonormal
+      "[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, x]",     // non-numeric entry
+      "[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1]",  // 17 numbers
+      "[]",                                                   // empty list
+      "5",                                                    // not a list
+  };
+  for (const char* data : bad) {
+    SCOPED_TRACE(data);
+    expect_sensor_error(sensor_with_tbs(data), ConfigErrorKind::InvalidValue, "T_BS.data");
+  }
+}
+
+TEST(SensorConfig, ExtrinsicsDataMustBeInsideTheTBSBlock) {
+  // A top-level `data:` after the T_BS block does not count as T_BS.data.
+  const std::string text =
+      "T_BS:\n  cols: 4\n  rows: 4\ndata: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]\n" + sensor_tail();
+  expect_sensor_error(text, orb::ConfigErrorKind::MissingKey, "T_BS.data");
+}
+
+TEST(SensorConfig, EmptyInputIsMissingTBS) {
+  expect_sensor_error("", orb::ConfigErrorKind::MissingKey, "T_BS");
+  expect_sensor_error("  \n\t\n# only a comment\n", orb::ConfigErrorKind::MissingKey, "T_BS");
+}
+
+TEST(SensorConfig, MissingKeysAreReportedByName) {
+  const char* const keys[] = {"rate_hz: 20\n", "resolution: [752, 480]\n", "camera_model: pinhole\n",
+                              "distortion_model: radial-tangential\n",
+                              "distortion_coefficients: [-0.28340811, 0.07395907, 0.00019359, 1.76187114e-05]\n"};
+  const char* const names[] = {"rate_hz", "resolution", "camera_model", "distortion_model", "distortion_coefficients"};
+  for (std::size_t i = 0; i < std::size(keys); ++i) {
+    SCOPED_TRACE(names[i]);
+    expect_sensor_error(replace_once(kSensorYaml, keys[i], ""), orb::ConfigErrorKind::MissingKey, names[i]);
+  }
+}
+
+TEST(SensorConfig, RateMustBeAPositiveNumber) {
+  expect_sensor_error(replace_once(kSensorYaml, "rate_hz: 20", "rate_hz: 0"), orb::ConfigErrorKind::InvalidValue,
+                      "rate_hz");
+  expect_sensor_error(replace_once(kSensorYaml, "rate_hz: 20", "rate_hz: -20"), orb::ConfigErrorKind::InvalidValue,
+                      "rate_hz");
+  expect_sensor_error(replace_once(kSensorYaml, "rate_hz: 20", "rate_hz: fast"), orb::ConfigErrorKind::InvalidValue,
+                      "rate_hz");
+}
+
+TEST(SensorConfig, TrailingCommentAfterValueIsIgnored) {
+  const auto sensor = orb::parse_sensor_config(replace_once(kSensorYaml, "rate_hz: 20", "rate_hz: 12.5   # Hz"));
+  ASSERT_TRUE(sensor.has_value()) << sensor.error().message;
+  EXPECT_DOUBLE_EQ(sensor->rate_hz, 12.5);
+}
+
+TEST(SensorConfig, ResolutionMustBeTwoPositiveIntegers) {
+  for (const char* value : {"[752]", "[752, 480, 3]", "[752.5, 480]", "[0, 480]", "[752, -1]", "752x480"}) {
+    SCOPED_TRACE(value);
+    expect_sensor_error(replace_once(kSensorYaml, "[752, 480]", value), orb::ConfigErrorKind::InvalidValue,
+                        "resolution");
+  }
+}
+
+TEST(SensorConfig, StringValuesMayBeQuotedButNotEmpty) {
+  const auto double_quoted =
+      orb::parse_sensor_config(replace_once(kSensorYaml, "camera_model: pinhole", "camera_model: \"pinhole\""));
+  ASSERT_TRUE(double_quoted.has_value()) << double_quoted.error().message;
+  EXPECT_EQ(double_quoted->camera_model, "pinhole");
+
+  const auto single_quoted = orb::parse_sensor_config(
+      replace_once(kSensorYaml, "distortion_model: radial-tangential", "distortion_model: 'radial-tangential'"));
+  ASSERT_TRUE(single_quoted.has_value()) << single_quoted.error().message;
+  EXPECT_EQ(single_quoted->distortion_model, "radial-tangential");
+
+  expect_sensor_error(replace_once(kSensorYaml, "camera_model: pinhole", "camera_model:"),
+                      orb::ConfigErrorKind::InvalidValue, "camera_model");
+  expect_sensor_error(replace_once(kSensorYaml, "camera_model: pinhole", "camera_model: \"\""),
+                      orb::ConfigErrorKind::InvalidValue, "camera_model");
+}
+
+TEST(SensorConfig, IntrinsicsValidation) {
+  const std::string good = "[458.654, 457.296, 367.215, 248.375]";
+  for (const char* value :
+       {"[458.654, 457.296, 367.215]", "[458.654, 457.296, 367.215, 248.375, 1.0]", "[0, 457.296, 367.215, 248.375]",
+        "[458.654, -1, 367.215, 248.375]", "[458.654, nan, 367.215, 248.375]", "[458.654, inf, 367.215, 248.375]",
+        "[458.654,, 367.215, 248.375]", "458.654 457.296 367.215 248.375"}) {
+    SCOPED_TRACE(value);
+    expect_sensor_error(replace_once(kSensorYaml, good, value), orb::ConfigErrorKind::InvalidValue, "intrinsics");
+  }
+}
+
+TEST(SensorConfig, ListMayContinueOverSeveralLinesAndHaveATrailingComma) {
+  std::string text = replace_once(kSensorYaml, "intrinsics: [458.654, 457.296, 367.215, 248.375]",
+                                  "intrinsics: [458.654, 457.296,\n              367.215, 248.375,\n             ]");
+  const auto sensor = orb::parse_sensor_config(text);
+  ASSERT_TRUE(sensor.has_value()) << sensor.error().message;
+  EXPECT_DOUBLE_EQ(sensor->fx, 458.654);
+  EXPECT_DOUBLE_EQ(sensor->cy, 248.375);
+}
+
+TEST(SensorConfig, DistortionCoefficientCount) {
+  const std::string four = "[-0.28340811, 0.07395907, 0.00019359, 1.76187114e-05]";
+  expect_sensor_error(replace_once(kSensorYaml, four, "[-0.28, 0.07, 0.0002]"), orb::ConfigErrorKind::InvalidValue,
+                      "distortion_coefficients");
+
+  const auto five = orb::parse_sensor_config(replace_once(kSensorYaml, four, "[-0.28, 0.07, 0.0002, 1.7e-05, 0.01]"));
+  ASSERT_TRUE(five.has_value()) << five.error().message;
+  EXPECT_EQ(five->distortion_coefficients.size(), 5U);
+
+  const auto trailing = orb::parse_sensor_config(replace_once(kSensorYaml, four, "[-0.28, 0.07, 0.0002, 1.7e-05,]"));
+  ASSERT_TRUE(trailing.has_value()) << trailing.error().message;
+  EXPECT_EQ(trailing->distortion_coefficients.size(), 4U);
+}
+
+TEST(SensorConfig, OnlyTopLevelKeysAreRead) {
+  // A nested `rate_hz` inside the T_BS block must not shadow the top-level one.
+  const auto shadowed =
+      orb::parse_sensor_config(replace_once(kSensorYaml, "  rows: 4\n", "  rows: 4\n  rate_hz: 99\n"));
+  ASSERT_TRUE(shadowed.has_value()) << shadowed.error().message;
+  EXPECT_DOUBLE_EQ(shadowed->rate_hz, 20.0);
+
+  // An indented `rate_hz` is not a top-level key at all.
+  expect_sensor_error(replace_once(kSensorYaml, "rate_hz: 20", "  rate_hz: 20"), orb::ConfigErrorKind::MissingKey,
+                      "rate_hz");
+}
+
+TEST_F(ConfigTest, SensorLoadErrorNamesTheFile) {
+  const auto path = write("sensor.yaml", replace_once(kSensorYaml, "rate_hz: 20\n", ""));
+  const auto sensor = orb::load_sensor_config(path);
+  ASSERT_FALSE(sensor.has_value());
+  EXPECT_EQ(sensor.error().kind, orb::ConfigErrorKind::MissingKey);
+  EXPECT_NE(sensor.error().message.find("sensor.yaml"), std::string::npos) << sensor.error().message;
+  EXPECT_NE(sensor.error().message.find("rate_hz"), std::string::npos) << sensor.error().message;
+}
+
+TEST_F(ConfigTest, SensorDirectoryIsFileNotOpen) {
+  const auto sensor = orb::load_sensor_config(dir_);
+  ASSERT_FALSE(sensor.has_value());
+  EXPECT_EQ(sensor.error().kind, orb::ConfigErrorKind::FileNotOpen);
+}
+
+TEST_F(ConfigTest, SensorFileMatchesParsedText) {
+  const auto from_file = orb::load_sensor_config(write("sensor.yaml", kSensorYaml));
+  const auto from_text = orb::parse_sensor_config(kSensorYaml);
+  ASSERT_TRUE(from_file.has_value()) << from_file.error().message;
+  ASSERT_TRUE(from_text.has_value());
+  EXPECT_EQ(from_file->distortion_coefficients, from_text->distortion_coefficients);
+  EXPECT_NEAR((from_file->T_BS.matrix() - from_text->T_BS.matrix()).norm(), 0.0, 1e-15);
 }
 
 }  // namespace
