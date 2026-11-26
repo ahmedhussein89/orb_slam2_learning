@@ -138,6 +138,24 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "ORB_SANITIZE": "thread"
       }
+    },
+    {
+      "name": "clang-asan",
+      "displayName": "Clang Debug + AddressSanitizer + UBSan",
+      "inherits": "clang-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ORB_SANITIZE": "address,undefined"
+      }
+    },
+    {
+      "name": "clang-tsan",
+      "displayName": "Clang Debug + ThreadSanitizer (Linux only)",
+      "inherits": "clang-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ORB_SANITIZE": "thread"
+      }
     }
   ],
   "buildPresets": [
@@ -151,7 +169,9 @@
     { "name": "clang-debug", "configurePreset": "clang-debug" },
     { "name": "clang-release", "configurePreset": "clang-release" },
     { "name": "linux-asan", "configurePreset": "linux-asan" },
-    { "name": "linux-tsan", "configurePreset": "linux-tsan" }
+    { "name": "linux-tsan", "configurePreset": "linux-tsan" },
+    { "name": "clang-asan", "configurePreset": "clang-asan" },
+    { "name": "clang-tsan", "configurePreset": "clang-tsan" }
   ],
   "testPresets": [
     {
@@ -170,6 +190,55 @@
     { "name": "clang-debug", "inherits": "base", "configurePreset": "clang-debug" },
     { "name": "clang-release", "inherits": "base", "configurePreset": "clang-release" },
     { "name": "linux-asan", "inherits": "base", "configurePreset": "linux-asan" },
-    { "name": "linux-tsan", "inherits": "base", "configurePreset": "linux-tsan" }
+    { "name": "linux-tsan", "inherits": "base", "configurePreset": "linux-tsan" },
+    { "name": "clang-asan", "inherits": "base", "configurePreset": "clang-asan" },
+    { "name": "clang-tsan", "inherits": "base", "configurePreset": "clang-tsan" }
+  ],
+  "workflowPresets": [
+    {
+      "name": "gcc-release",
+      "displayName": "GCC Release: configure, build, test",
+      "steps": [
+        { "type": "configure", "name": "gcc-release" },
+        { "type": "build", "name": "gcc-release" },
+        { "type": "test", "name": "gcc-release" }
+      ]
+    },
+    {
+      "name": "clang-release",
+      "displayName": "Clang Release: configure, build, test",
+      "steps": [
+        { "type": "configure", "name": "clang-release" },
+        { "type": "build", "name": "clang-release" },
+        { "type": "test", "name": "clang-release" }
+      ]
+    },
+    {
+      "name": "linux-asan",
+      "displayName": "GCC Debug + ASan/UBSan: configure, build, test",
+      "steps": [
+        { "type": "configure", "name": "linux-asan" },
+        { "type": "build", "name": "linux-asan" },
+        { "type": "test", "name": "linux-asan" }
+      ]
+    },
+    {
+      "name": "clang-asan",
+      "displayName": "Clang Debug + ASan/UBSan: configure, build, test",
+      "steps": [
+        { "type": "configure", "name": "clang-asan" },
+        { "type": "build", "name": "clang-asan" },
+        { "type": "test", "name": "clang-asan" }
+      ]
+    },
+    {
+      "name": "clang-tsan",
+      "displayName": "Clang Debug + TSan: configure, build, test",
+      "steps": [
+        { "type": "configure", "name": "clang-tsan" },
+        { "type": "build", "name": "clang-tsan" },
+        { "type": "test", "name": "clang-tsan" }
+      ]
+    }
   ]
 }
