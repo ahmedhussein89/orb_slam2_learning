@@ -5,9 +5,13 @@
 #include <opencv2/imgcodecs.hpp>
 #include <sophus/se3.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <numbers>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -214,6 +218,118 @@ TEST_F(IoTest, UndecodableImageIsError) {
   EXPECT_EQ(image.error().code, orb::IoErrc::ImageRead);
 }
 
+TEST_F(IoTest, UnmatchedRightTimestampInTheMiddleIsError) {
+  auto pairs = orb::load_euroc_pairs(make_sequence(csv({kT0, kT2}), csv({kT0, kT1, kT2})));
+  ASSERT_FALSE(pairs.has_value());
+  EXPECT_EQ(pairs.error().code, orb::IoErrc::Unmatched);
+  EXPECT_NE(pairs.error().message.find("right"), std::string::npos) << pairs.error().message;
+  EXPECT_NE(pairs.error().message.find(std::to_string(kT1)), std::string::npos) << pairs.error().message;
+}
+
+TEST_F(IoTest, UnmatchedTrailingLeftTimestampIsError) {
+  auto pairs = orb::load_euroc_pairs(make_sequence(csv({kT0, kT1}), csv({kT0})));
+  ASSERT_FALSE(pairs.has_value());
+  EXPECT_EQ(pairs.error().code, orb::IoErrc::Unmatched);
+  EXPECT_NE(pairs.error().message.find("left"), std::string::npos) << pairs.error().message;
+  EXPECT_NE(pairs.error().message.find(std::to_string(kT1)), std::string::npos) << pairs.error().message;
+}
+
+TEST_F(IoTest, EmptyRightCsvWithImagesOnTheLeftIsUnmatched) {
+  auto pairs = orb::load_euroc_pairs(make_sequence(csv({kT0}), "#timestamp [ns],filename\n"));
+  ASSERT_FALSE(pairs.has_value());
+  EXPECT_EQ(pairs.error().code, orb::IoErrc::Unmatched);
+}
+
+TEST_F(IoTest, EmptyLeftCsvIsErrorEvenIfRightHasImages) {
+  auto pairs = orb::load_euroc_pairs(make_sequence("#timestamp [ns],filename\n", csv({kT0})));
+  ASSERT_FALSE(pairs.has_value());
+  EXPECT_EQ(pairs.error().code, orb::IoErrc::Malformed);
+}
+
+TEST_F(IoTest, MalformedRightCsvNamesCam1) {
+  auto pairs = orb::load_euroc_pairs(make_sequence(csv({kT0}), "garbage\n"));
+  ASSERT_FALSE(pairs.has_value());
+  EXPECT_EQ(pairs.error().code, orb::IoErrc::Malformed);
+  EXPECT_NE(pairs.error().message.find("cam1"), std::string::npos) << pairs.error().message;
+}
+
+TEST_F(IoTest, DuplicateTimestampInRightCsvIsError) {
+  auto pairs = orb::load_euroc_pairs(make_sequence(csv({kT0}), csv({kT0, kT0})));
+  ASSERT_FALSE(pairs.has_value());
+  EXPECT_EQ(pairs.error().code, orb::IoErrc::Malformed);
+  EXPECT_NE(pairs.error().message.find(std::to_string(kT0)), std::string::npos) << pairs.error().message;
+}
+
+TEST_F(IoTest, MissingLeftCsvIsError) {
+  const fs::path seq = make_sequence(csv({kT0}), csv({kT0}));
+  fs::remove(seq / "mav0" / "cam0" / "data.csv");
+  auto pairs = orb::load_euroc_pairs(seq);
+  ASSERT_FALSE(pairs.has_value());
+  EXPECT_EQ(pairs.error().code, orb::IoErrc::NotFound);
+  EXPECT_NE(pairs.error().message.find("cam0"), std::string::npos) << pairs.error().message;
+}
+
+TEST_F(IoTest, MissingCameraDirectoryIsError) {
+  const fs::path seq = make_sequence(csv({kT0}), csv({kT0}));
+  fs::remove_all(seq / "mav0" / "cam1");
+  auto pairs = orb::load_euroc_pairs(seq);
+  ASSERT_FALSE(pairs.has_value());
+  EXPECT_EQ(pairs.error().code, orb::IoErrc::NotFound);
+  EXPECT_NE(pairs.error().message.find("cam1"), std::string::npos) << pairs.error().message;
+}
+
+TEST_F(IoTest, SequencePathThatIsAFileIsError) {
+  const fs::path file = root_ / "not_a_dir";
+  write_text(file, "x");
+  auto pairs = orb::load_euroc_pairs(file);
+  ASSERT_FALSE(pairs.has_value());
+  EXPECT_EQ(pairs.error().code, orb::IoErrc::NotFound);
+}
+
+TEST_F(IoTest, NegativeTimestampIsAccepted) {
+  auto pairs = orb::load_euroc_pairs(make_sequence("-5,a.png\n10,b.png\n", "-5,c.png\n10,d.png\n"));
+  ASSERT_TRUE(pairs.has_value()) << pairs.error().message;
+  ASSERT_EQ(pairs->size(), 2U);
+  EXPECT_EQ((*pairs)[0].timestamp_ns, -5);
+  EXPECT_EQ((*pairs)[1].timestamp_ns, 10);
+}
+
+TEST_F(IoTest, LoadsDifferentFilenamesPerCamera) {
+  auto pairs = orb::load_euroc_pairs(make_sequence("1,left.png\n", "1,right.png\n"));
+  ASSERT_TRUE(pairs.has_value()) << pairs.error().message;
+  ASSERT_EQ(pairs->size(), 1U);
+  EXPECT_EQ(pairs->front().left.filename(), "left.png");
+  EXPECT_EQ(pairs->front().right.filename(), "right.png");
+}
+
+TEST_F(IoTest, DirectoryInsteadOfImageFileIsNotFound) {
+  fs::create_directories(root_ / "dir.png");
+  auto image = orb::load_gray_image(root_ / "dir.png");
+  ASSERT_FALSE(image.has_value());
+  EXPECT_EQ(image.error().code, orb::IoErrc::NotFound);
+}
+
+TEST_F(IoTest, MissingRightImageIsErrorWhenLeftExists) {
+  const fs::path seq = make_sequence(csv({kT0}), csv({kT0}));
+  write_png(seq / "mav0" / "cam0" / "data" / (std::to_string(kT0) + ".png"), 10);
+  auto pairs = orb::load_euroc_pairs(seq);
+  ASSERT_TRUE(pairs.has_value()) << pairs.error().message;
+  auto images = orb::load_stereo_images(pairs->front());
+  ASSERT_FALSE(images.has_value());
+  EXPECT_EQ(images.error().code, orb::IoErrc::NotFound);
+  EXPECT_NE(images.error().message.find("cam1"), std::string::npos) << images.error().message;
+}
+
+TEST_F(IoTest, LoadsAlreadyGrayscaleImage) {
+  const fs::path file = root_ / "gray.png";
+  const cv::Mat gray(3, 5, CV_8UC1, cv::Scalar(123));
+  ASSERT_TRUE(cv::imwrite(file.string(), gray));
+  auto image = orb::load_gray_image(file);
+  ASSERT_TRUE(image.has_value()) << image.error().message;
+  EXPECT_EQ(image->type(), CV_8UC1);
+  EXPECT_EQ(image->at<std::uint8_t>(2, 4), 123);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // TUM writer
 
@@ -274,6 +390,76 @@ TEST_F(IoTest, TumEmptyTrajectoryWritesEmptyFile) {
 
 TEST_F(IoTest, TumWriteToMissingDirectoryIsError) {
   auto written = orb::write_tum_trajectory(root_ / "no_such_dir" / "traj.tum", std::vector<orb::TimedPose>{});
+  ASSERT_FALSE(written.has_value());
+  EXPECT_EQ(written.error().code, orb::IoErrc::OpenFailed);
+}
+
+TEST(TumWriter, TimestampExtremes) {
+  EXPECT_EQ(orb::format_timestamp_seconds(1), "0.000000001");
+  EXPECT_EQ(orb::format_timestamp_seconds(999'999'999), "0.999999999");
+  EXPECT_EQ(orb::format_timestamp_seconds(-5), "-0.000000005");
+  EXPECT_EQ(orb::format_timestamp_seconds(std::numeric_limits<std::int64_t>::max()), "9223372036.854775807");
+  EXPECT_EQ(orb::format_timestamp_seconds(std::numeric_limits<std::int64_t>::min()), "-9223372036.854775808");
+}
+
+TEST(TumWriter, LineFormatTranslationAndQuaternionOrder) {
+  // 180 degrees about x: quaternion (x, y, z, w) = (1, 0, 0, 0). Checks the file order is x y z w.
+  const Sophus::SE3d pose(Sophus::SO3d::exp(Eigen::Vector3d(std::numbers::pi, 0.0, 0.0)),
+                          Eigen::Vector3d(1.0, -2.5, 3.25));
+  const std::string line = orb::format_tum_line(kT1, pose);
+  EXPECT_EQ(line.rfind("1403636579.813555456 1.000000000 -2.500000000 3.250000000 ", 0), 0U) << line;
+
+  std::istringstream fields(line);
+  std::string timestamp;
+  double v[7] = {};
+  fields >> timestamp;
+  for (double& x : v) fields >> x;
+  ASSERT_FALSE(fields.fail()) << line;
+  EXPECT_NEAR(std::abs(v[3]), 1.0, 1e-9) << line;
+  EXPECT_NEAR(v[4], 0.0, 1e-9) << line;
+  EXPECT_NEAR(v[5], 0.0, 1e-9) << line;
+  EXPECT_NEAR(v[6], 0.0, 1e-9) << line;
+}
+
+TEST(TumWriter, LineHasEightSpaceSeparatedFieldsAndNoNewline) {
+  const std::string line = orb::format_tum_line(
+      kT0, Sophus::SE3d(Sophus::SO3d::exp(Eigen::Vector3d(0.3, 0.2, 0.1)), Eigen::Vector3d(1.0, 2.0, 3.0)));
+  EXPECT_EQ(line.find('\n'), std::string::npos);
+  EXPECT_EQ(std::count(line.begin(), line.end(), ' '), 7);
+  EXPECT_NE(line.back(), ' ');
+}
+
+TEST_F(IoTest, TumOverwritesExistingFile) {
+  const fs::path path = root_ / "traj.tum";
+  write_text(path, "old content that is much longer than the new content will be\nsecond old line\n");
+  const std::vector<orb::TimedPose> trajectory = {{kT0, Sophus::SE3d()}};
+  auto written = orb::write_tum_trajectory(path, trajectory);
+  ASSERT_TRUE(written.has_value()) << written.error().message;
+
+  std::ifstream in(path);
+  std::stringstream content;
+  content << in.rdbuf();
+  EXPECT_EQ(content.str(), orb::format_tum_line(kT0, Sophus::SE3d()) + "\n");
+}
+
+TEST_F(IoTest, TumKeepsGivenOrderAndOneLinePerPose) {
+  // Deliberately not sorted: the writer must not reorder.
+  const std::vector<orb::TimedPose> trajectory = {{kT2, Sophus::SE3d()}, {kT0, Sophus::SE3d()}, {kT1, Sophus::SE3d()}};
+  const fs::path path = root_ / "order.tum";
+  auto written = orb::write_tum_trajectory(path, trajectory);
+  ASSERT_TRUE(written.has_value()) << written.error().message;
+
+  std::ifstream in(path);
+  std::vector<std::string> lines;
+  for (std::string line; std::getline(in, line);) lines.push_back(line);
+  ASSERT_EQ(lines.size(), 3U);
+  EXPECT_EQ(lines[0], orb::format_tum_line(kT2, Sophus::SE3d()));
+  EXPECT_EQ(lines[1], orb::format_tum_line(kT0, Sophus::SE3d()));
+  EXPECT_EQ(lines[2], orb::format_tum_line(kT1, Sophus::SE3d()));
+}
+
+TEST_F(IoTest, TumWriteToDirectoryPathIsError) {
+  auto written = orb::write_tum_trajectory(root_, std::vector<orb::TimedPose>{});
   ASSERT_FALSE(written.has_value());
   EXPECT_EQ(written.error().code, orb::IoErrc::OpenFailed);
 }
