@@ -1,5 +1,5 @@
 # ${CMAKE_SOURCE_DIR}/CMakeLists.txt
-cmake_minimum_required(VERSION 4.0)
+cmake_minimum_required(VERSION 3.20)
 project(orb_slam2
   VERSION 0.1.0
   DESCRIPTION "Reimplementation of orb_slam2"
