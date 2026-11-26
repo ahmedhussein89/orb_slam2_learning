@@ -1,0 +1,60 @@
+# Evaluation scripts
+
+Trajectory evaluation for EuRoC sequences. Standard library only, except `evo_ape`.
+
+| File | Purpose |
+|------|---------|
+| `cam0_to_body.py` | Converts a TUM estimate in the cam0 frame to the IMU body frame using `T_BS` from `cam0/sensor.yaml`. |
+| `gt_to_tum.py` | Converts EuRoC `state_groundtruth_estimate0/data.csv` to TUM (seconds, x y z w). |
+| `eval_ape.sh` | Runs both conversions, then `evo_ape ... -a`. |
+
+## Usage
+
+```bash
+tools/eval/eval_ape.sh <seq dir> <estimate_cam0.tum> [out dir]
+tools/eval/eval_ape.sh --plot <seq dir> <estimate_cam0.tum> [out dir]
+```
+
+`<seq dir>` is the ASL sequence directory that contains `mav0/` (for example `.../MH_01_easy`). The script writes `gt.tum`, `est_body.tum` and `ape.zip` to the out dir, which defaults to the directory of the estimate.
+
+Individual steps:
+
+```bash
+python3 tools/eval/gt_to_tum.py <seq>/mav0/state_groundtruth_estimate0/data.csv gt.tum
+python3 tools/eval/cam0_to_body.py <seq>/mav0/cam0/sensor.yaml est_cam0.tum est_body.tum
+python3 tools/eval/cam0_to_body.py --self-test
+```
+
+Alternative for the ground truth, if evo is installed: `evo_traj euroc data.csv --save_as_tum`.
+
+## The frame gotcha
+
+- Ground truth is in the IMU body frame (Vicon world).
+- The estimate is the camera pose, cam0 frame (world <- cam0).
+
+Comparing them directly gives a wrong ATE. Convert first:
+
+    T_W_B = T_W_C * inv(T_BS)
+
+`T_BS` maps cam0 coordinates to body coordinates (`p_B = T_BS p_C`). The derivation is in the docstring of `cam0_to_body.py`.
+
+The SLAM world is the first cam0 frame, and the Vicon world is a different rigid frame. `evo_ape -a` removes that offset with SE(3) alignment. Stereo has metric scale, so the wrapper does not use `-s`.
+
+Timestamps: EuRoC ground truth is in nanoseconds, the TUM files are in seconds. The converter handles the conversion without losing precision.
+
+## Installing evo
+
+```bash
+pip install evo
+```
+
+`eval_ape.sh` checks for `evo_ape` first and exits with this hint if it is missing. Plots need a display (`--plot`).
+
+## Self-test
+
+`cam0_to_body.py --self-test` checks:
+
+- an identity `T_BS` leaves the trajectory unchanged;
+- a known `T_BS` (Rz(90°), t = (0.1, 0, 0)) gives the analytic body pose;
+- a round trip (body poses to cam poses to body poses) recovers the original;
+- quaternion/matrix conversions and the `T_BS` parser (ASL and OpenCV `%YAML` styles).
