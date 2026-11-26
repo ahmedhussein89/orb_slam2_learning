@@ -36,6 +36,16 @@ jobs:
           # vcpkg ports need these to build (OpenCV, glog, ...).
           sudo apt-get install -y autoconf automake libtool
 
+      # The runner's preinstalled LLVM (20) is older than what the MSVC STL in the runner's
+      # Visual Studio requires (STL1000: "expected Clang 22 or newer"). Upgrade it in place
+      # (same C:\Program Files\LLVM location, so PATH is unchanged).
+      - name: Upgrade LLVM for clang-cl
+        if: matrix.preset == 'clang-cl-release'
+        shell: pwsh
+        run: |
+          choco upgrade llvm -y --no-progress
+          & "C:\Program Files\LLVM\bin\clang-cl.exe" --version
+
       # Pin vcpkg to the same commit as "builtin-baseline" in vcpkg.json.
       - name: Install vcpkg at the pinned baseline
         shell: bash
