@@ -22,6 +22,7 @@ include(CopyCompileCommands)  # copies build/<preset>/compile_commands.json to t
 # Each option needs the vcpkg manifest feature of the same name (VCPKG_MANIFEST_FEATURES; the presets set both).
 option(ORB_BUILD_TESTS "Build the gtest unit tests (vcpkg feature: tests)" OFF)
 option(ORB_BUILD_BENCHMARKS "Build the Google Benchmark micro-benchmarks (vcpkg feature: benchmarks)" OFF)
+option(ORB_BUILD_VIEWER "Use glviz (overlay port ports/glviz) for stereo_euroc --show (vcpkg feature: viewer)" OFF)
 
 find_package(OpenCV CONFIG REQUIRED COMPONENTS core imgproc features2d calib3d imgcodecs)
 find_package(Eigen3 CONFIG REQUIRED)
@@ -33,6 +34,11 @@ if(WIN32 AND TARGET GKlib::GKlib)
   set_property(TARGET GKlib::GKlib PROPERTY INTERFACE_LINK_LIBRARIES "")
 endif()
 find_package(spdlog CONFIG REQUIRED)
+find_package(CLI11 CONFIG REQUIRED)
+# glviz (thirdparty/glviz submodule) is built by vcpkg through the overlay port ports/glviz.
+if(ORB_BUILD_VIEWER)
+  find_package(glviz CONFIG REQUIRED)
+endif()
 
 enable_testing()
 

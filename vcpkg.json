@@ -3,6 +3,10 @@
   "name": "orb-slam2",
   "version": "0.1.0",
   "builtin-baseline": "8779f47d2db0785ee034b47fdfdcdb0e88b7010e",
+  "vcpkg-configuration": {
+    "$comment": "ports/glviz builds the glviz submodule (thirdparty/glviz).",
+    "overlay-ports": ["./ports"]
+  },
   "dependencies": [
     {
       "$comment": "core, imgproc, features2d and imgcodecs are always built; calib3d is a feature; png enables PNG decoding for EuRoC.",
@@ -17,23 +21,13 @@
       "name": "ceres",
       "features": ["eigensparse"]
     },
-    "spdlog"
+    "spdlog",
+    "cli11"
   ],
   "features": {
     "viewer": {
-      "description": "OpenGL 3.3 core + Dear ImGui viewer",
-      "dependencies": [
-        {
-          "name": "imgui",
-          "features": ["glfw-binding", "opengl3-binding"]
-        },
-        "glfw3",
-        {
-          "$comment": "Needs the loader and the GL 3.3 API; verify when Phase 10 starts.",
-          "name": "glad",
-          "features": ["loader", "gl-api-33"]
-        }
-      ]
+      "description": "glviz viewer (thirdparty/glviz, overlay port ports/glviz). glviz brings glfw3 and glbinding.",
+      "dependencies": ["glviz"]
     },
     "tests": {
       "description": "Unit tests",
