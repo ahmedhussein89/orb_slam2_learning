@@ -51,10 +51,11 @@ The main goal is **learning**, not speed of delivery.
 | sophus | Lie groups: `SE3d` (rigid pose), `Sim3d` (pose + scale) | Replaces the original `cv::Mat` poses. |
 | ceres (2.2.0) | All non-linear optimization **except** motion-only BA | Local BA: `DENSE_SCHUR`. Essential graph / global BA: sparse solver → needs feature `eigensparse` (pulls metis) or `suitesparse`. **VERIFY.** |
 | spdlog | Logging | |
+| cli11 | Command-line parsing for `stereo_euroc` | Header-only. |
 | gtest | Unit tests | Optional feature `tests`. |
 | benchmark (Google Benchmark 1.10.0) | Micro-benchmarks: ORB extractor, matcher, BoW transform, pose optimizer | Optional feature `benchmarks`. |
 | tracy | Optional profiling | Optional feature `profiling`. Windows x64 OK. |
-| imgui (+ glfw-binding, opengl3-binding), glfw3, glad | Own viewer (OpenGL 3.3 core + Dear ImGui) | Optional feature `viewer`. **VERIFY** port and feature names. |
+| glviz (overlay port `ports/glviz`) | Own viewer library, git submodule `thirdparty/glviz`: OpenGL 3.1, glbinding, GLFW, Dear ImGui docking (vendored v1.93.0-docking) | Optional feature `viewer` + CMake `ORB_BUILD_VIEWER`. glviz's port pulls glfw3 (3.4) and glbinding (3.1.0 at the baseline); orb_slam2 does not list them. Linux: glfw3 needs X11 dev packages (`libxinerama-dev libxcursor-dev xorg-dev libglu1-mesa-dev`). |
 
 BA = bundle adjustment: jointly refine camera poses and 3D points to minimize reprojection error.
 Motion-only BA = refine only the current camera pose, with map points fixed.
@@ -63,7 +64,8 @@ Motion-only BA = refine only the current camera pose, with map points fixed.
 
 | Library | Why not |
 |---|---|
-| Pangolin | Replaced by own OpenGL 3.3 + ImGui viewer. |
+| Pangolin | Replaced by own viewer (`thirdparty/glviz`). |
+| OpenCV highgui, glad | Replaced by `thirdparty/glviz` (GLFW + ImGui windows, glbinding as GL loader). |
 | Catch2 | gtest chosen. |
 | g2o | Ceres chosen; motion-only BA is hand-written. |
 | DBoW2 / DBoW3 | vcpkg `dbow2` port is a stale 2019 snapshot. fbow is not in vcpkg. Bag-of-words is written by the user. |
@@ -98,16 +100,8 @@ Keys starting with `$` are comments in vcpkg manifests.
   ],
   "features": {
     "viewer": {
-      "description": "OpenGL 3.3 core + Dear ImGui viewer",
-      "dependencies": [
-        {
-          "$comment": "VERIFY: imgui feature names and glad port name",
-          "name": "imgui",
-          "features": ["glfw-binding", "opengl3-binding"]
-        },
-        "glfw3",
-        "glad"
-      ]
+      "description": "glviz viewer (thirdparty/glviz, overlay port ports/glviz). glviz brings glfw3 and glbinding.",
+      "dependencies": ["glviz"]
     },
     "tests": {
       "description": "Unit tests",
@@ -177,7 +171,11 @@ orb_slam2/
 │   ├── mapping/           # LocalMapping
 │   ├── loop/              # LoopClosing, Sim3Solver
 │   ├── io/                # EuRoC loader, rectifier, TUM trajectory writer
-│   └── viewer/            # OpenGL 3.3 + ImGui viewer (optional)
+│   └── viewer/            # SLAM viewer (map, frames) on top of thirdparty/glviz (optional)
+├── thirdparty/
+│   └── glviz/             # Submodule, own repo: viewer library (OpenGL 3.1, glbinding, GLFW, vendored ImGui docking; no OpenCV)
+├── ports/
+│   └── glviz/             # vcpkg overlay port that builds thirdparty/glviz
 ├── apps/
 │   └── stereo_euroc/      # Main executable
 ├── tests/                 # gtest unit tests
@@ -630,7 +628,7 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 
 **Tasks**
 
-- [ ] **[YOU or AGENT]** GLFW window with OpenGL 3.3 core + Dear ImGui.
+- [x] **[AGENT]** GLFW window with OpenGL 3.1 + Dear ImGui docking: `thirdparty/glviz`. First use: `stereo_euroc --show` (raw vs rectified pair).
 - [ ] **[YOU or AGENT]** Rectified image with keypoints and matches.
 - [ ] **[YOU or AGENT]** 3D map points.
 - [ ] **[YOU or AGENT]** Keyframe frustums.
@@ -730,7 +728,7 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 | Non-determinism | Multi-threaded runs give different results. Hard to debug and compare. | Single-thread deterministic mode with fixed seeds. Report median of 5 runs. |
 | GPL licensing | A close re-implementation is likely a derivative work of GPLv3 code. | License this repo under GPLv3. |
 | Ceres vs g2o speed for local BA | Not benchmarked. Ceres may be slower than the original g2o for local BA. | Measure with Google Benchmark. Tune solver options (`DENSE_SCHUR`, threads). |
-| imgui / glad port names unverified | `vcpkg.json` may fail to resolve. | **VERIFY** in the vcpkg ports tree before Phase 10. |
+| Viewer ports | glfw3 on Linux needs system X11 dev packages; CI does not install them. | Viewer stays opt-in (`ORB_BUILD_VIEWER`, feature `viewer`). Port and feature names verified at the baseline. |
 | OpenCV / Ceres vcpkg feature names unverified | Missing modules or sparse solver. | **VERIFY** in the vcpkg ports tree during Phase 0. |
 | Frame mismatch in evaluation | Wrong ATE if cam0 estimate is compared to body-frame ground truth. | Always convert with `T_BS` before `evo_ape`. |
 | Single map lock stalls tracking | Tracking waits while loop correction or the Global BA merge is applied. | Keep exclusive sections short (apply only). Measure with Tracy. Split locks only if measured. |

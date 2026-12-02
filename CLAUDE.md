@@ -56,6 +56,7 @@ ctest --preset msvc-debug
 - Tests: `tests/` (gtest). Add the file to `orb_slam2_tests` in `tests/CMakeLists.txt`. Discovery is `PRE_TEST`.
 - Benchmarks: `benchmarks/` (Google Benchmark). Add to `orb_slam2_benchmarks`. It also runs briefly under ctest.
 - Optional vcpkg features: `viewer`, `tests`, `benchmarks`, `profiling`.
+- Viewer library: `thirdparty/glviz`, its own git repo (submodule). OpenGL 3.1, glbinding, GLFW, Dear ImGui docking vendored in `external/imgui`. No orb_slam2 headers, no OpenCV (images go in as `glviz::ImageView`). glviz declares its own deps (its `vcpkg.json` and `ports/glviz/vcpkg.json`); orb_slam2's `vcpkg.json` lists only `glviz` (feature `viewer`). vcpkg builds it through the overlay port `ports/glviz` (`overlay-ports` in `vcpkg.json`); CMake does `find_package(glviz)` when `ORB_BUILD_VIEWER=ON`, and apps test `TARGET glviz::glviz`. Do not use OpenCV highgui.
 - Docs live in `docs/`. Eval scripts go in `tools/eval/`.
 
 ## Gotchas
@@ -70,6 +71,9 @@ ctest --preset msvc-debug
 - MSVC ASan: `cmake/Sanitizers.cmake` defines `_DISABLE_{STRING,VECTOR,OPTIONAL}_ANNOTATION`, because vcpkg libs are not ASan-built and the linker would reject the mismatch (LNK2038).
 - Writing `Eigen::Map<...>(ptr) = expr;` where `ptr` is a parameter name parses as a redeclaration (C2082). Name the map first.
 - Google Benchmark port in this registry is 1.9.5, not 1.10.0 as the roadmap says.
+- vcpkg rebuilds the glviz port only when files in `ports/glviz/` change, not when glviz sources change: after editing glviz, bump `port-version` in `ports/glviz/vcpkg.json`.
+- glfw3 (feature `viewer`) on Linux needs `libxinerama-dev libxcursor-dev xorg-dev libglu1-mesa-dev pkg-config` from apt. CI does not install them, so the viewer is off in the checked-in presets; enable it in `CMakeUserPresets.json` (e.g. `gcc-debug-viewer`).
+- glviz requests a GL 3.1 context (GLSL `#version 140`) and uses only the `gl31` glbinding namespace (glbinding has no `gl31core`: profiles start at 3.2). GL 3.1 has no texture swizzle: textures are converted to RGBA8 on the CPU.
 - TSan is Linux-only. MSVC supports only ASan (`msvc-asan`, with `cl`). ASan with clang-cl is not wired and fails at configure.
 - clang-cl also reports `MSVC`: check for Clang first in CMake compiler logic.
 - Multi-threaded runs are non-deterministic: report the median of 5 runs.
