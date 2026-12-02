@@ -23,7 +23,7 @@ namespace {
 template <typename T>
 using Result = std::expected<T, ConfigError>;
 
-struct Line {
+struct Line final {
   std::size_t indent = 0;
   std::string text;  // comment stripped, trimmed, never empty
 };
@@ -38,7 +38,7 @@ std::string trim(std::string_view s) {
 }
 
 /// Splits into lines, strips `#` comments and blank lines, remembers the indentation.
-std::vector<Line> split_lines(std::string_view text) {
+std::vector<Line> splitLines(std::string_view text) {
   std::vector<Line> lines;
   std::size_t pos = 0;
   while (pos <= text.size()) {
@@ -56,26 +56,25 @@ std::vector<Line> split_lines(std::string_view text) {
   return lines;
 }
 
-ConfigError make_error(ConfigErrorKind kind, const std::string& key, const std::string& message) {
+ConfigError makeError(ConfigErrorKind kind, const std::string& key, const std::string& message) {
   return ConfigError{.kind = kind, .key = key, .message = message};
 }
 
 std::unexpected<ConfigError> missing(const std::string& key) {
-  return std::unexpected(make_error(ConfigErrorKind::MissingKey, key, "missing required key '" + key + "'"));
+  return std::unexpected(makeError(ConfigErrorKind::MissingKey, key, "missing required key '" + key + "'"));
 }
 
 std::unexpected<ConfigError> invalid(const std::string& key, const std::string& what) {
-  return std::unexpected(
-      make_error(ConfigErrorKind::InvalidValue, key, "invalid value for key '" + key + "': " + what));
+  return std::unexpected(makeError(ConfigErrorKind::InvalidValue, key, "invalid value for key '" + key + "': " + what));
 }
 
 /// Value text of `key:` found in lines [begin, end) at any indentation. A `[` list may continue over several lines.
-std::optional<std::string> find_value(const std::vector<Line>& lines, const std::string& key, std::size_t begin,
-                                      std::size_t end, bool top_level_only) {
+std::optional<std::string> findValue(const std::vector<Line>& lines, const std::string& key, std::size_t begin,
+                                     std::size_t end, bool topLevelOnly) {
   const std::string prefix = key + ":";
   for (std::size_t i = begin; i < end; ++i) {
     const Line& line = lines[i];
-    if (top_level_only && line.indent != 0) continue;
+    if (topLevelOnly && line.indent != 0) continue;
     if (!line.text.starts_with(prefix)) continue;
     std::string value = trim(std::string_view(line.text).substr(prefix.size()));
     if (value.starts_with('[')) {
@@ -89,7 +88,7 @@ std::optional<std::string> find_value(const std::vector<Line>& lines, const std:
   return std::nullopt;
 }
 
-std::optional<double> parse_double(const std::string& token) {
+std::optional<double> parseDouble(const std::string& token) {
   if (token.empty()) return std::nullopt;
   char* end = nullptr;
   const double value = std::strtod(token.c_str(), &end);
@@ -98,7 +97,7 @@ std::optional<double> parse_double(const std::string& token) {
 }
 
 /// Parses "[a, b, c]" (a trailing comma is allowed).
-std::optional<std::vector<double>> parse_list(const std::string& value) {
+std::optional<std::vector<double>> parseList(const std::string& value) {
   if (value.size() < 2 || value.front() != '[' || value.back() != ']') return std::nullopt;
   const std::string inner = value.substr(1, value.size() - 2);
   std::vector<double> numbers;
@@ -112,15 +111,15 @@ std::optional<std::vector<double>> parse_list(const std::string& value) {
       if (comma == inner.size()) break;  // trailing comma / empty list
       return std::nullopt;
     }
-    const auto number = parse_double(token);
+    const auto number = parseDouble(token);
     if (!number) return std::nullopt;
     numbers.push_back(*number);
   }
   return numbers;
 }
 
-Result<std::string> read_string(const std::vector<Line>& lines, const std::string& key) {
-  const auto value = find_value(lines, key, 0, lines.size(), true);
+Result<std::string> readString(const std::vector<Line>& lines, const std::string& key) {
+  const auto value = findValue(lines, key, 0, lines.size(), true);
   if (!value) return missing(key);
   std::string text = *value;
   if (text.size() >= 2 && (text.front() == '"' || text.front() == '\'') && text.back() == text.front()) {
@@ -130,28 +129,27 @@ Result<std::string> read_string(const std::vector<Line>& lines, const std::strin
   return text;
 }
 
-Result<double> read_number(const std::vector<Line>& lines, const std::string& key) {
-  const auto value = find_value(lines, key, 0, lines.size(), true);
+Result<double> readNumber(const std::vector<Line>& lines, const std::string& key) {
+  const auto value = findValue(lines, key, 0, lines.size(), true);
   if (!value) return missing(key);
-  const auto number = parse_double(*value);
+  const auto number = parseDouble(*value);
   if (!number) return invalid(key, "expected a number");
   return *number;
 }
 
-Result<std::vector<double>> read_list(const std::vector<Line>& lines, const std::string& key,
-                                      std::size_t expected_size) {
-  const auto value = find_value(lines, key, 0, lines.size(), true);
+Result<std::vector<double>> readList(const std::vector<Line>& lines, const std::string& key, std::size_t expectedSize) {
+  const auto value = findValue(lines, key, 0, lines.size(), true);
   if (!value) return missing(key);
-  auto numbers = parse_list(*value);
+  auto numbers = parseList(*value);
   if (!numbers) return invalid(key, "expected a list of numbers like [1.0, 2.0]");
-  if (expected_size != 0 && numbers->size() != expected_size) {
+  if (expectedSize != 0 && numbers->size() != expectedSize) {
     return invalid(key,
-                   "expected " + std::to_string(expected_size) + " numbers, got " + std::to_string(numbers->size()));
+                   "expected " + std::to_string(expectedSize) + " numbers, got " + std::to_string(numbers->size()));
   }
   return std::move(*numbers);
 }
 
-Result<Sophus::SE3d> read_extrinsics(const std::vector<Line>& lines) {
+Result<Sophus::SE3d> readExtrinsics(const std::vector<Line>& lines) {
   const std::string key = "T_BS";
   std::optional<std::size_t> start;
   for (std::size_t i = 0; i < lines.size(); ++i) {
@@ -166,49 +164,49 @@ Result<Sophus::SE3d> read_extrinsics(const std::vector<Line>& lines) {
   std::size_t end = *start + 1;
   while (end < lines.size() && lines[end].indent > 0) ++end;
 
-  const auto data = find_value(lines, "data", *start + 1, end, false);
+  const auto data = findValue(lines, "data", *start + 1, end, false);
   if (!data) return missing("T_BS.data");
-  const auto numbers = parse_list(*data);
+  const auto numbers = parseList(*data);
   if (!numbers) return invalid("T_BS.data", "expected a list of 16 numbers");
   if (numbers->size() != 16) {
     return invalid("T_BS.data", "expected 16 numbers (4x4 row-major), got " + std::to_string(numbers->size()));
   }
 
   const Eigen::Map<const Eigen::Matrix<double, 4, 4, Eigen::RowMajor>> mapped(numbers->data());
-  const Eigen::Matrix4d T = mapped;
+  const Eigen::Matrix4d tMat = mapped;
 
   constexpr double kTol = 1e-5;
-  const Eigen::Matrix3d R = T.topLeftCorner<3, 3>();
-  const Eigen::Vector4d last_row = T.row(3).transpose();
-  if ((last_row - Eigen::Vector4d(0.0, 0.0, 0.0, 1.0)).norm() > kTol) {
+  const Eigen::Matrix3d rMat = tMat.topLeftCorner<3, 3>();
+  const Eigen::Vector4d lastRow = tMat.row(3).transpose();
+  if ((lastRow - Eigen::Vector4d(0.0, 0.0, 0.0, 1.0)).norm() > kTol) {
     return invalid("T_BS.data", "last row must be [0, 0, 0, 1]");
   }
-  if ((R.transpose() * R - Eigen::Matrix3d::Identity()).norm() > kTol || R.determinant() <= 0.0) {
+  if ((rMat.transpose() * rMat - Eigen::Matrix3d::Identity()).norm() > kTol || rMat.determinant() <= 0.0) {
     return invalid("T_BS.data", "upper-left 3x3 block is not a rotation matrix");
   }
 
   // Normalising the quaternion removes the rounding left in the file's 12-digit rotation.
-  Eigen::Quaterniond q(R);
+  Eigen::Quaterniond q(rMat);
   q.normalize();
-  return Sophus::SE3d(Sophus::SO3d(q), Eigen::Vector3d(T.topRightCorner<3, 1>()));
+  return Sophus::SE3d(Sophus::SO3d(q), Eigen::Vector3d(tMat.topRightCorner<3, 1>()));
 }
 
 }  // namespace
 
 std::expected<SensorConfig, ConfigError> parse_sensor_config(std::string_view text) {
-  const std::vector<Line> lines = split_lines(text);
+  const std::vector<Line> lines = splitLines(text);
   SensorConfig cfg;
 
-  auto extrinsics = read_extrinsics(lines);
+  auto extrinsics = readExtrinsics(lines);
   if (!extrinsics) return std::unexpected(std::move(extrinsics).error());
   cfg.T_BS = *extrinsics;
 
-  auto rate = read_number(lines, "rate_hz");
+  auto rate = readNumber(lines, "rate_hz");
   if (!rate) return std::unexpected(std::move(rate).error());
   if (*rate <= 0.0) return invalid("rate_hz", "must be > 0");
-  cfg.rate_hz = *rate;
+  cfg.rateHz = *rate;
 
-  auto resolution = read_list(lines, "resolution", 2);
+  auto resolution = readList(lines, "resolution", 2);
   if (!resolution) return std::unexpected(std::move(resolution).error());
   const double w = (*resolution)[0];
   const double h = (*resolution)[1];
@@ -218,11 +216,11 @@ std::expected<SensorConfig, ConfigError> parse_sensor_config(std::string_view te
   cfg.width = static_cast<int>(w);
   cfg.height = static_cast<int>(h);
 
-  auto model = read_string(lines, "camera_model");
+  auto model = readString(lines, "camera_model");
   if (!model) return std::unexpected(std::move(model).error());
-  cfg.camera_model = std::move(*model);
+  cfg.cameraModel = std::move(*model);
 
-  auto intrinsics = read_list(lines, "intrinsics", 4);
+  auto intrinsics = readList(lines, "intrinsics", 4);
   if (!intrinsics) return std::unexpected(std::move(intrinsics).error());
   cfg.fx = (*intrinsics)[0];
   cfg.fy = (*intrinsics)[1];
@@ -230,14 +228,14 @@ std::expected<SensorConfig, ConfigError> parse_sensor_config(std::string_view te
   cfg.cy = (*intrinsics)[3];
   if (cfg.fx <= 0.0 || cfg.fy <= 0.0) return invalid("intrinsics", "focal lengths must be > 0");
 
-  auto distortion_model = read_string(lines, "distortion_model");
-  if (!distortion_model) return std::unexpected(std::move(distortion_model).error());
-  cfg.distortion_model = std::move(*distortion_model);
+  auto distortionModel = readString(lines, "distortion_model");
+  if (!distortionModel) return std::unexpected(std::move(distortionModel).error());
+  cfg.distortionModel = std::move(*distortionModel);
 
-  auto coefficients = read_list(lines, "distortion_coefficients", 0);
+  auto coefficients = readList(lines, "distortion_coefficients", 0);
   if (!coefficients) return std::unexpected(std::move(coefficients).error());
   if (coefficients->size() < 4) return invalid("distortion_coefficients", "expected at least 4 coefficients");
-  cfg.distortion_coefficients = std::move(*coefficients);
+  cfg.distortionCoefficients = std::move(*coefficients);
 
   return cfg;
 }
@@ -247,7 +245,7 @@ std::expected<SensorConfig, ConfigError> load_sensor_config(const std::filesyste
   std::error_code ec;
   std::ifstream in(path, std::ios::binary);
   if (!std::filesystem::is_regular_file(path, ec) || !in) {
-    return std::unexpected(make_error(ConfigErrorKind::FileNotOpen, {}, name + ": cannot open sensor file"));
+    return std::unexpected(makeError(ConfigErrorKind::FileNotOpen, {}, name + ": cannot open sensor file"));
   }
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 

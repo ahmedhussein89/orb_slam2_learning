@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <exception>
+#include <format>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -213,7 +214,9 @@ std::expected<Config, ConfigError> read_config(const cv::FileStorage& fs) {
   orb_cfg.ini_th_fast = reader.positive_int("ORBextractor.iniThFAST");
   orb_cfg.min_th_fast = reader.positive_int("ORBextractor.minThFAST");
 
-  if (reader.error()) return std::unexpected(*reader.error());
+  if (reader.error()) {
+    return std::unexpected(*reader.error());
+  }
   return cfg;
 }
 
@@ -222,26 +225,26 @@ std::expected<Config, ConfigError> read_config(const cv::FileStorage& fs) {
 std::expected<Config, ConfigError> load_config(const std::filesystem::path& path) {
   const std::string name = path.string();
   const auto fail = [&name](ConfigErrorKind kind, const std::string& why) {
-    return std::unexpected(ConfigError{.kind = kind, .key = {}, .message = name + ": " + why});
+    return std::unexpected(ConfigError{.kind = kind, .key = {}, .message = std::format("{}: {}", name, why)});
   };
 
-  std::error_code ec;
-  if (!std::filesystem::is_regular_file(path, ec)) {
+  std::error_code errorCode;
+  if (!std::filesystem::is_regular_file(path, errorCode)) {
     return fail(ConfigErrorKind::FileNotOpen, "cannot open settings file (not found or not a regular file)");
   }
 
   try {
-    cv::FileStorage fs;
-    if (!fs.open(name, cv::FileStorage::READ)) {
+    cv::FileStorage fileStorage;
+    if (!fileStorage.open(name, cv::FileStorage::READ)) {
       return fail(ConfigErrorKind::ParseError, "cannot open or parse settings file as OpenCV YAML");
     }
-    auto result = read_config(fs);
+    auto result = read_config(fileStorage);
     if (!result) {
-      result.error().message = name + ": " + result.error().message;
+      result.error().message = std::format("{}: {}", name, result.error().message);
     }
     return result;
-  } catch (const std::exception& e) {
-    return fail(ConfigErrorKind::ParseError, std::string("OpenCV failed to read the file: ") + e.what());
+  } catch (const std::exception& error) {
+    return fail(ConfigErrorKind::ParseError, std::format("OpenCV failed to read the file: {}", error.what()));
   }
 }
 

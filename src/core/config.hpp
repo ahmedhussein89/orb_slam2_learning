@@ -10,7 +10,7 @@
 namespace orb {
 
 /// Camera block of an ORB-SLAM2 settings file (`Camera.*` keys). Rectified pinhole model.
-struct CameraConfig {
+struct CameraConfig final {
   double fx = 0.0;
   double fy = 0.0;
   double cx = 0.0;
@@ -32,7 +32,7 @@ struct CameraConfig {
 
 /// One camera of the stereo pair as stored under `LEFT.*` / `RIGHT.*` (raw calibration, used to build rectification
 /// maps).
-struct RectificationConfig {
+struct RectificationConfig final {
   int width = 0;
   int height = 0;
   std::vector<double> D;                            ///< Distortion coefficients (k1, k2, p1, p2[, k3]): 4 or 5 values.
@@ -42,7 +42,7 @@ struct RectificationConfig {
 };
 
 /// `ORBextractor.*` keys.
-struct OrbConfig {
+struct OrbConfig final {
   int n_features = 0;
   double scale_factor = 0.0;
   int n_levels = 0;
@@ -51,7 +51,7 @@ struct OrbConfig {
 };
 
 /// Stereo settings of an ORB-SLAM2 `EuRoC.yaml`. `Viewer.*` keys are ignored.
-struct Config {
+struct Config final {
   CameraConfig camera;
   RectificationConfig left;
   RectificationConfig right;

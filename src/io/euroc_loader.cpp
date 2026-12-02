@@ -18,7 +18,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-struct CsvEntry {
+struct CsvEntry final {
   std::int64_t timestamp_ns = 0;
   std::string filename;
 };
@@ -26,7 +26,9 @@ struct CsvEntry {
 std::string_view trim(std::string_view text) {
   constexpr std::string_view kWhitespace = " \t\r\n";
   const std::size_t first = text.find_first_not_of(kWhitespace);
-  if (first == std::string_view::npos) return {};
+  if (first == std::string_view::npos) {
+    return {};
+  }
   const std::size_t last = text.find_last_not_of(kWhitespace);
   return text.substr(first, last - first + 1);
 }
@@ -36,7 +38,9 @@ std::unexpected<IoError> make_error(IoErrc code, std::string message) {
 }
 
 bool parse_int64(std::string_view text, std::int64_t& value) {
-  if (text.empty()) return false;
+  if (text.empty()) {
+    return false;
+  }
   const char* const begin = text.data();
   const char* const end = begin + text.size();
   const auto [ptr, ec] = std::from_chars(begin, end, value);
@@ -93,8 +97,8 @@ std::expected<std::vector<CsvEntry>, IoError> read_camera_csv(const fs::path& cs
 }
 
 std::expected<void, IoError> require_directory(const fs::path& dir, std::string_view what) {
-  std::error_code ec;
-  if (!fs::is_directory(dir, ec)) {
+  std::error_code errorCode;
+  if (!fs::is_directory(dir, errorCode)) {
     return make_error(IoErrc::NotFound, std::format("{} not found: '{}'", what, dir.string()));
   }
   return {};
@@ -107,32 +111,32 @@ std::expected<std::vector<StereoPairPaths>, IoError> load_euroc_pairs(const fs::
     return std::unexpected(ok.error());
   }
 
-  const fs::path cam0_dir = sequence_dir / "mav0" / "cam0";
-  const fs::path cam1_dir = sequence_dir / "mav0" / "cam1";
-  for (const fs::path* cam_dir : {&cam0_dir, &cam1_dir}) {
-    if (auto ok = require_directory(*cam_dir, "camera directory"); !ok) {
+  const fs::path cam0Dir = sequence_dir / "mav0" / "cam0";
+  const fs::path cam1Dir = sequence_dir / "mav0" / "cam1";
+  for (const fs::path* camDir : {&cam0Dir, &cam1Dir}) {
+    if (auto ok = require_directory(*camDir, "camera directory"); !ok) {
       return std::unexpected(ok.error());
     }
-    if (auto ok = require_directory(*cam_dir / "data", "image directory"); !ok) {
+    if (auto ok = require_directory(*camDir / "data", "image directory"); !ok) {
       return std::unexpected(ok.error());
     }
-    std::error_code ec;
-    if (!fs::is_regular_file(*cam_dir / "data.csv", ec)) {
-      return make_error(IoErrc::NotFound, std::format("file not found: '{}'", (*cam_dir / "data.csv").string()));
+    std::error_code errorCode;
+    if (!fs::is_regular_file(*camDir / "data.csv", errorCode)) {
+      return make_error(IoErrc::NotFound, std::format("file not found: '{}'", (*camDir / "data.csv").string()));
     }
   }
 
-  auto left = read_camera_csv(cam0_dir / "data.csv");
+  auto left = read_camera_csv(cam0Dir / "data.csv");
   if (!left) {
     return std::unexpected(left.error());
   }
-  auto right = read_camera_csv(cam1_dir / "data.csv");
+  auto right = read_camera_csv(cam1Dir / "data.csv");
   if (!right) {
     return std::unexpected(right.error());
   }
 
   if (left->empty()) {
-    return make_error(IoErrc::Malformed, std::format("no images listed in '{}'", (cam0_dir / "data.csv").string()));
+    return make_error(IoErrc::Malformed, std::format("no images listed in '{}'", (cam0Dir / "data.csv").string()));
   }
 
   std::vector<StereoPairPaths> pairs;
@@ -144,8 +148,8 @@ std::expected<std::vector<StereoPairPaths>, IoError> load_euroc_pairs(const fs::
     const CsvEntry& r = (*right)[j];
     if (l.timestamp_ns == r.timestamp_ns) {
       pairs.push_back({.timestamp_ns = l.timestamp_ns,
-                       .left = cam0_dir / "data" / l.filename,
-                       .right = cam1_dir / "data" / r.filename});
+                       .left = cam0Dir / "data" / l.filename,
+                       .right = cam1Dir / "data" / r.filename});
       ++i;
       ++j;
     } else if (l.timestamp_ns < r.timestamp_ns) {
@@ -168,8 +172,8 @@ std::expected<std::vector<StereoPairPaths>, IoError> load_euroc_pairs(const fs::
 }
 
 std::expected<cv::Mat, IoError> load_gray_image(const fs::path& path) {
-  std::error_code ec;
-  if (!fs::is_regular_file(path, ec)) {
+  std::error_code errorCode;
+  if (!fs::is_regular_file(path, errorCode)) {
     return make_error(IoErrc::NotFound, std::format("image not found: '{}'", path.string()));
   }
   cv::Mat image = cv::imread(path.string(), cv::IMREAD_GRAYSCALE);
@@ -181,9 +185,13 @@ std::expected<cv::Mat, IoError> load_gray_image(const fs::path& path) {
 
 std::expected<StereoImages, IoError> load_stereo_images(const StereoPairPaths& pair) {
   auto left = load_gray_image(pair.left);
-  if (!left) return std::unexpected(left.error());
+  if (!left) {
+    return std::unexpected(left.error());
+  }
   auto right = load_gray_image(pair.right);
-  if (!right) return std::unexpected(right.error());
+  if (!right) {
+    return std::unexpected(right.error());
+  }
   return StereoImages{.left = std::move(*left), .right = std::move(*right)};
 }
 

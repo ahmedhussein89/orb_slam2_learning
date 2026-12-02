@@ -27,7 +27,6 @@
 #   -readability-function-cognitive-complexity          SLAM algorithms (tracking, BA setup) are long by nature; revisit later
 #   -readability-function-size                          same reason as cognitive complexity
 #   -readability-identifier-length                      math code uses short names: p, q, R, t, xi, K, T
-#   -readability-identifier-naming                      not enforced yet: the naming convention is still undecided
 #   -readability-magic-numbers                          camera intrinsics, thresholds and Eigen sizes appear as literals in numerical code
 #   -readability-math-missing-parentheses               a * b + c is clear in numerical code and clang-format already spaces it
 #   -readability-named-parameter                        unnamed unused parameters are normal (Ceres functors, overrides)
@@ -77,7 +76,6 @@ Checks: >-
   -readability-function-cognitive-complexity,
   -readability-function-size,
   -readability-identifier-length,
-  -readability-identifier-naming,
   -readability-magic-numbers,
   -readability-math-missing-parentheses,
   -readability-named-parameter,
@@ -98,6 +96,36 @@ SystemHeaders: false
 FormatStyle: file
 
 CheckOptions:
+  # Naming: camelCase for functions, variables, parameters, members and constants (camelBack); CamelCase for types.
+  # Namespaces, files and macros are not checked here (the namespace is `orb`, and gtest/benchmark macros are not ours).
+  - key: readability-identifier-naming.FunctionCase
+    value: camelBack
+  - key: readability-identifier-naming.MethodCase
+    value: camelBack
+  - key: readability-identifier-naming.VariableCase
+    value: camelBack
+  - key: readability-identifier-naming.ParameterCase
+    value: camelBack
+  - key: readability-identifier-naming.MemberCase
+    value: camelBack
+  - key: readability-identifier-naming.ConstantCase
+    value: camelBack
+  - key: readability-identifier-naming.ConstantParameterCase
+    value: camelBack
+  - key: readability-identifier-naming.ClassCase
+    value: CamelCase
+  - key: readability-identifier-naming.StructCase
+    value: CamelCase
+  - key: readability-identifier-naming.EnumCase
+    value: CamelCase
+  - key: readability-identifier-naming.EnumConstantCase
+    value: camelBack
+  - key: readability-identifier-naming.TypeAliasCase
+    value: CamelCase
+  - key: readability-identifier-naming.TemplateParameterCase
+    value: CamelCase
+  - key: readability-identifier-naming.IgnoreMainLikeFunctions
+    value: true
   # Plain structs (all members public, e.g. Ceres cost functors) are fine; only mixed public/private classes are flagged.
   - key: misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic
     value: true

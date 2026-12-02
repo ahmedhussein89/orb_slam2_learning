@@ -401,18 +401,18 @@ TEST_F(ConfigTest, ParsesSensorYaml) {
   const auto sensor = orb::load_sensor_config(write("sensor.yaml", kSensorYaml));
   ASSERT_TRUE(sensor.has_value()) << sensor.error().message;
 
-  EXPECT_DOUBLE_EQ(sensor->rate_hz, 20.0);
+  EXPECT_DOUBLE_EQ(sensor->rateHz, 20.0);
   EXPECT_EQ(sensor->width, 752);
   EXPECT_EQ(sensor->height, 480);
-  EXPECT_EQ(sensor->camera_model, "pinhole");
-  EXPECT_EQ(sensor->distortion_model, "radial-tangential");
+  EXPECT_EQ(sensor->cameraModel, "pinhole");
+  EXPECT_EQ(sensor->distortionModel, "radial-tangential");
   EXPECT_DOUBLE_EQ(sensor->fx, 458.654);
   EXPECT_DOUBLE_EQ(sensor->fy, 457.296);
   EXPECT_DOUBLE_EQ(sensor->cx, 367.215);
   EXPECT_DOUBLE_EQ(sensor->cy, 248.375);
-  ASSERT_EQ(sensor->distortion_coefficients.size(), 4U);
-  EXPECT_DOUBLE_EQ(sensor->distortion_coefficients[0], -0.28340811);
-  EXPECT_DOUBLE_EQ(sensor->distortion_coefficients[3], 1.76187114e-05);
+  ASSERT_EQ(sensor->distortionCoefficients.size(), 4U);
+  EXPECT_DOUBLE_EQ(sensor->distortionCoefficients[0], -0.28340811);
+  EXPECT_DOUBLE_EQ(sensor->distortionCoefficients[3], 1.76187114e-05);
 }
 
 TEST_F(ConfigTest, SensorTBSIsRowMajorRigidTransform) {
@@ -492,7 +492,7 @@ TEST_F(ConfigTest, SensorToleratesCrlfLineEndings) {
   const auto sensor = orb::parse_sensor_config(text);
   ASSERT_TRUE(sensor.has_value()) << sensor.error().message;
   EXPECT_EQ(sensor->width, 752);
-  EXPECT_EQ(sensor->camera_model, "pinhole");
+  EXPECT_EQ(sensor->cameraModel, "pinhole");
 }
 
 // =====================================================================================================================
@@ -657,7 +657,7 @@ TEST(SensorConfig, ParsesTextWithoutTrailingNewline) {
   text.pop_back();
   const auto sensor = orb::parse_sensor_config(text);
   ASSERT_TRUE(sensor.has_value()) << sensor.error().message;
-  EXPECT_EQ(sensor->distortion_coefficients.size(), 4U);
+  EXPECT_EQ(sensor->distortionCoefficients.size(), 4U);
 }
 
 TEST(SensorConfig, KeyOrderDoesNotMatter) {
@@ -740,7 +740,7 @@ TEST(SensorConfig, RateMustBeAPositiveNumber) {
 TEST(SensorConfig, TrailingCommentAfterValueIsIgnored) {
   const auto sensor = orb::parse_sensor_config(replace_once(kSensorYaml, "rate_hz: 20", "rate_hz: 12.5   # Hz"));
   ASSERT_TRUE(sensor.has_value()) << sensor.error().message;
-  EXPECT_DOUBLE_EQ(sensor->rate_hz, 12.5);
+  EXPECT_DOUBLE_EQ(sensor->rateHz, 12.5);
 }
 
 TEST(SensorConfig, ResolutionMustBeTwoPositiveIntegers) {
@@ -755,12 +755,12 @@ TEST(SensorConfig, StringValuesMayBeQuotedButNotEmpty) {
   const auto double_quoted =
       orb::parse_sensor_config(replace_once(kSensorYaml, "camera_model: pinhole", "camera_model: \"pinhole\""));
   ASSERT_TRUE(double_quoted.has_value()) << double_quoted.error().message;
-  EXPECT_EQ(double_quoted->camera_model, "pinhole");
+  EXPECT_EQ(double_quoted->cameraModel, "pinhole");
 
   const auto single_quoted = orb::parse_sensor_config(
       replace_once(kSensorYaml, "distortion_model: radial-tangential", "distortion_model: 'radial-tangential'"));
   ASSERT_TRUE(single_quoted.has_value()) << single_quoted.error().message;
-  EXPECT_EQ(single_quoted->distortion_model, "radial-tangential");
+  EXPECT_EQ(single_quoted->distortionModel, "radial-tangential");
 
   expect_sensor_error(replace_once(kSensorYaml, "camera_model: pinhole", "camera_model:"),
                       orb::ConfigErrorKind::InvalidValue, "camera_model");
@@ -795,11 +795,11 @@ TEST(SensorConfig, DistortionCoefficientCount) {
 
   const auto five = orb::parse_sensor_config(replace_once(kSensorYaml, four, "[-0.28, 0.07, 0.0002, 1.7e-05, 0.01]"));
   ASSERT_TRUE(five.has_value()) << five.error().message;
-  EXPECT_EQ(five->distortion_coefficients.size(), 5U);
+  EXPECT_EQ(five->distortionCoefficients.size(), 5U);
 
   const auto trailing = orb::parse_sensor_config(replace_once(kSensorYaml, four, "[-0.28, 0.07, 0.0002, 1.7e-05,]"));
   ASSERT_TRUE(trailing.has_value()) << trailing.error().message;
-  EXPECT_EQ(trailing->distortion_coefficients.size(), 4U);
+  EXPECT_EQ(trailing->distortionCoefficients.size(), 4U);
 }
 
 TEST(SensorConfig, OnlyTopLevelKeysAreRead) {
@@ -807,7 +807,7 @@ TEST(SensorConfig, OnlyTopLevelKeysAreRead) {
   const auto shadowed =
       orb::parse_sensor_config(replace_once(kSensorYaml, "  rows: 4\n", "  rows: 4\n  rate_hz: 99\n"));
   ASSERT_TRUE(shadowed.has_value()) << shadowed.error().message;
-  EXPECT_DOUBLE_EQ(shadowed->rate_hz, 20.0);
+  EXPECT_DOUBLE_EQ(shadowed->rateHz, 20.0);
 
   // An indented `rate_hz` is not a top-level key at all.
   expect_sensor_error(replace_once(kSensorYaml, "rate_hz: 20", "  rate_hz: 20"), orb::ConfigErrorKind::MissingKey,
@@ -834,7 +834,7 @@ TEST_F(ConfigTest, SensorFileMatchesParsedText) {
   const auto from_text = orb::parse_sensor_config(kSensorYaml);
   ASSERT_TRUE(from_file.has_value()) << from_file.error().message;
   ASSERT_TRUE(from_text.has_value());
-  EXPECT_EQ(from_file->distortion_coefficients, from_text->distortion_coefficients);
+  EXPECT_EQ(from_file->distortionCoefficients, from_text->distortionCoefficients);
   EXPECT_NEAR((from_file->T_BS.matrix() - from_text->T_BS.matrix()).norm(), 0.0, 1e-15);
 }
 
