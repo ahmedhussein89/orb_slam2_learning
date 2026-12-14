@@ -2,6 +2,7 @@
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
+#include <Eigen/SVD>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -120,19 +121,27 @@ std::optional<AteResult> computeAte(std::span<const TimedPose> estimateCam0,
   }
   if (est.size() < 3) return std::nullopt;
 
-  const auto n = static_cast<Eigen::Index>(est.size());
-  Eigen::Matrix3Xd src(3, n);
-  Eigen::Matrix3Xd dst(3, n);
-  for (Eigen::Index i = 0; i < n; ++i) {
-    src.col(i) = est[static_cast<std::size_t>(i)];
-    dst.col(i) = gt[static_cast<std::size_t>(i)];
+  // Rigid SE3 alignment (Kabsch, no scale). Hand-rolled on fixed-size types: Eigen::umeyama on dynamic
+  // matrices trips -Werror=null-dereference inside Eigen with GCC.
+  Eigen::Vector3d estMean = Eigen::Vector3d::Zero();
+  Eigen::Vector3d gtMean = Eigen::Vector3d::Zero();
+  for (std::size_t i = 0; i < est.size(); ++i) {
+    estMean += est[i];
+    gtMean += gt[i];
   }
-  const Eigen::Matrix4d align = Eigen::umeyama(src, dst, false);
+  const auto count = static_cast<double>(est.size());
+  estMean /= count;
+  gtMean /= count;
+  Eigen::Matrix3d cov = Eigen::Matrix3d::Zero();
+  for (std::size_t i = 0; i < est.size(); ++i) cov += (gt[i] - gtMean) * (est[i] - estMean).transpose();
+  const Eigen::JacobiSVD<Eigen::Matrix3d> svd(cov, Eigen::ComputeFullU | Eigen::ComputeFullV);
+  Eigen::Matrix3d u = svd.matrixU();
+  const Eigen::Matrix3d vt = svd.matrixV().transpose();
+  if ((u * vt).determinant() < 0.0) u.col(2) *= -1.0;
+  const Eigen::Matrix3d rot = u * vt;
+  const Eigen::Vector3d trans = gtMean - rot * estMean;
   std::vector<double> errors(est.size());
-  for (Eigen::Index i = 0; i < n; ++i) {
-    const Eigen::Vector3d p = align.topLeftCorner<3, 3>() * src.col(i) + align.topRightCorner<3, 1>();
-    errors[static_cast<std::size_t>(i)] = (p - dst.col(i)).norm();
-  }
+  for (std::size_t i = 0; i < est.size(); ++i) errors[i] = (rot * est[i] + trans - gt[i]).norm();
 
   AteResult result;
   result.matched = errors.size();
@@ -142,7 +151,6 @@ std::optional<AteResult> computeAte(std::span<const TimedPose> estimateCam0,
     sum += e;
     sumSq += e * e;
   }
-  const auto count = static_cast<double>(errors.size());
   result.rmse = std::sqrt(sumSq / count);
   result.mean = sum / count;
   std::ranges::sort(errors);
