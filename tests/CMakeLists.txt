@@ -15,6 +15,7 @@ add_executable(orb_slam2_tests
   io_test.cpp
   orb_extractor_test.cpp
   smoke_test.cpp
+  snapshot_buffer_test.cpp
   stereo_camera_test.cpp
   stereo_matching_test.cpp
   stereo_rectifier_test.cpp

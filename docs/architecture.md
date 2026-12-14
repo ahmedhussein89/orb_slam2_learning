@@ -309,17 +309,21 @@ class SharedMap {
 
 ### Viewer snapshots
 
-After each `apply`, the writer publishes a snapshot into a **double buffer** (two copies: the viewer reads one while the next is written).
+After each `apply`, the writer builds a plain snapshot and publishes it through `SnapshotBuffer<T>` (`core/snapshot_buffer.hpp`). It is a mutex plus a `std::shared_ptr<const T>` swap with a version counter. `publish(T)` stores a new snapshot and returns its version. `latest()` returns the current `shared_ptr<const T>`. The viewer holds no lock while drawing and keeps its snapshot alive through the `shared_ptr`. `std::atomic<std::shared_ptr>` is not used (libc++ 18 lacks it).
 
 ```cpp
-struct MapSnapshot {
-  std::uint64_t version;
-  std::vector<float> kf_poses;          // 12 floats per keyframe (3×4 T_wc)
-  std::vector<float> points;            // xyz per map point
-  std::vector<std::uint32_t> covis;     // pairs of keyframe slots
-  std::vector<float> current_pose;      // 12 floats
+struct MapSnapshot {                                    // core/snapshot.hpp
+  std::uint64_t version;                                // set by publish
+  std::vector<std::array<float, 12>> keyFramePoses;     // 3x4 T_wc per keyframe, row-major
+  std::vector<float> points;                            // xyz per map point
+  std::vector<std::uint8_t> pointFlags;                 // one flag mask per map point
+  std::vector<std::array<std::uint32_t, 2>> covisEdges; // indices into keyFramePoses
+  std::vector<std::array<std::uint32_t, 2>> treeEdges;  // spanning-tree edges, same indexing
+  std::array<float, 12> currentPose;
 };
 ```
+
+Edges use snapshot-local indices (position in `keyFramePoses`), not slot IDs, because slots are reused. A `FrameSnapshot` (timestamp, gray image with width/height/stride, keypoints, `uRight`, stats) goes through its own buffer. Filling `MapSnapshot` from `Map` is part of the map/mapping work.
 
 The viewer never touches live map objects.
 
