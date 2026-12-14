@@ -255,7 +255,8 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Model and effort: sonnet, high (escalate to opus only after two failures or with the user's OK).
   - Dependencies: P1. Phase 7 for the map lock.
 
-- [ ] **P3. GL 3.1 RAII wrappers and 3D panel in glviz** `[ENHANCE]` · owner: AGENT (glviz infrastructure)
+- [x] **P3. GL 3.1 RAII wrappers and 3D panel in glviz** `[ENHANCE]` · owner: AGENT (glviz infrastructure)
+  - Done: Program/Buffer/VertexArray/Framebuffer/Renderbuffer RAII wrappers and a generic SceneView (points + lines to an FBO shown in a dockable panel); xvfb test renders a known point and reads its pixel. Vertex buffers are re-uploaded every frame (GL_STREAM_DRAW); capacity doubling and version-gated upload are left to P5.
   - Files: glviz.
   - What and why:
     - Move-only RAII wrappers: `Program`, `Buffer`, `VertexArray`, `Framebuffer`, and a depth `Renderbuffer`.
@@ -304,6 +305,7 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Dependencies: P6. Phase 6 covisibility.
 
 - [ ] **P8. Trajectory versus ground truth** `[ENHANCE]` · owner: loader AGENT, view YOU or AGENT
+  - Loader and math done (src/io/euroc_groundtruth: CSV loader, camToBodyPose, computeAte matching tools/eval/ate.py on a synthetic fixture). Still open: drawing both polylines and the live ATE readout in the viewer (needs P5), and a check against a real EuRoC run.
   - Files: `src/io/euroc_groundtruth.{hpp,cpp}`, tests.
   - What and why:
     - A C++ loader for `state_groundtruth_estimate0/data.csv`. It returns `std::expected`.
