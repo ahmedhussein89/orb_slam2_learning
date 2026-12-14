@@ -3,6 +3,7 @@
 add_library(orb_slam2_core STATIC
   config.cpp
   sensor_config.cpp
+  stereo_camera.cpp
   version.cpp
 )
 add_library(orb_slam2::core ALIAS orb_slam2_core)
