@@ -400,7 +400,7 @@ TEST(Hamming, CountsDifferingBits) {
   b[31] = 0xFF;
   b[17] = 0x0F;
   EXPECT_EQ(orb::descriptorDistance(a.data(), b.data()), 1 + 8 + 4);
-  std::ranges::fill(b, 0xFF);
+  std::ranges::fill(b, std::uint8_t{0xFF});
   EXPECT_EQ(orb::descriptorDistance(a.data(), b.data()), 256);
 }
 
