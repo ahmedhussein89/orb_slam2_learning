@@ -7,6 +7,7 @@ add_executable(orb_slam2_tests
   frame_test.cpp
   image_pyramid_test.cpp
   orientation_test.cpp
+  pose_optimizer_test.cpp
   quadtree_test.cpp
   rbrief_test.cpp
   core_test.cpp
@@ -22,6 +23,7 @@ target_link_libraries(orb_slam2_tests PRIVATE
   orb_slam2::features
   orb_slam2::io
   orb_slam2::map
+  orb_slam2::optim
   orb_slam2::warnings
   GTest::gtest_main
   Eigen3::Eigen
