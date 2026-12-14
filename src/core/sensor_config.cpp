@@ -247,7 +247,13 @@ std::expected<SensorConfig, ConfigError> load_sensor_config(const std::filesyste
   if (!std::filesystem::is_regular_file(path, ec) || !in) {
     return std::unexpected(makeError(ConfigErrorKind::FileNotOpen, {}, name + ": cannot open sensor file"));
   }
-  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const auto size = std::filesystem::file_size(path, ec);
+  if (ec) return std::unexpected(makeError(ConfigErrorKind::FileNotOpen, {}, name + ": cannot read sensor file"));
+  std::string text(static_cast<std::size_t>(size), '\0');
+  in.read(text.data(), static_cast<std::streamsize>(text.size()));
+  if (static_cast<std::size_t>(in.gcount()) != text.size()) {
+    return std::unexpected(makeError(ConfigErrorKind::FileNotOpen, {}, name + ": cannot read sensor file"));
+  }
 
   auto result = parse_sensor_config(text);
   if (!result) result.error().message = name + ": " + result.error().message;
