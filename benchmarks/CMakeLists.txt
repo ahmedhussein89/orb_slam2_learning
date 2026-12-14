@@ -1,8 +1,11 @@
 add_executable(orb_slam2_benchmarks
+  extractor_benchmark.cpp
   smoke_benchmark.cpp
 )
+target_include_directories(orb_slam2_benchmarks PRIVATE ${PROJECT_SOURCE_DIR}/tests)  # shared synthetic test images
 target_link_libraries(orb_slam2_benchmarks PRIVATE
   orb_slam2::core
+  orb_slam2::features
   orb_slam2::warnings
   benchmark::benchmark
   benchmark::benchmark_main

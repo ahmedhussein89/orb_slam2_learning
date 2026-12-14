@@ -2,5 +2,6 @@
 # Headers are included relative to this directory: #include "core/version.hpp"
 
 add_subdirectory(core)
+add_subdirectory(features)
 add_subdirectory(io)
 add_subdirectory(app)

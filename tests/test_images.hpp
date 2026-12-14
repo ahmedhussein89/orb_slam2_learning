@@ -1,0 +1,41 @@
+#pragma once
+
+#include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
+
+#include <cstdint>
+
+namespace orbtest {
+
+/// A procedural, richly textured CV_8UC1 image for feature tests: random bright and dark discs and rectangles at many
+/// sizes on a mid-grey background, slightly blurred, plus Gaussian noise. Fully determined by `seed`.
+inline cv::Mat texturedImage(int rows, int cols, std::uint64_t seed) {
+  cv::RNG rng(seed);
+  cv::Mat image(rows, cols, CV_8UC1, cv::Scalar(128));
+
+  const int nShapes = rows * cols / 150;
+  for (int i = 0; i < nShapes; ++i) {
+    const cv::Scalar gray(rng.uniform(0, 256));
+    const cv::Point center(rng.uniform(0, cols), rng.uniform(0, rows));
+    if (rng.uniform(0, 2) == 0) {
+      cv::circle(image, center, rng.uniform(2, 14), gray, cv::FILLED);
+    } else {
+      const cv::Size half(rng.uniform(2, 14), rng.uniform(2, 14));
+      cv::rectangle(image, center - cv::Point(half), center + cv::Point(half), gray, cv::FILLED);
+    }
+  }
+
+  cv::GaussianBlur(image, image, cv::Size(3, 3), 1.0);
+
+  cv::Mat noise(rows, cols, CV_8SC1);
+  rng.fill(noise, cv::RNG::NORMAL, 0.0, 3.0);
+  cv::Mat noise16;
+  noise.convertTo(noise16, CV_16SC1);
+  cv::Mat image16;
+  image.convertTo(image16, CV_16SC1);
+  image16 += noise16;
+  image16.convertTo(image, CV_8UC1);  // saturates to 0..255
+  return image;
+}
+
+}  // namespace orbtest
