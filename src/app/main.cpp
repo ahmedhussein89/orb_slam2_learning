@@ -29,6 +29,7 @@
 #include <format>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -159,12 +160,14 @@ struct ViewerControls final {
 glviz::Texture& uploadPair(glviz::Texture& texture, const cv::Mat& left, const cv::Mat& right) {
   cv::Mat pair;
   cv::hconcat(left, right, pair);
-  texture.upload(
-      glviz::ImageView{.data = pair.data,
-                       .width = pair.cols,
-                       .height = pair.rows,
-                       .stride = pair.step,
-                       .format = pair.channels() == 3 ? glviz::PixelFormat::kBgr8 : glviz::PixelFormat::kGray8});
+  const glviz::ImageView view{.data = pair.data,
+                              .width = pair.cols,
+                              .height = pair.rows,
+                              .stride = pair.step,
+                              .format = pair.channels() == 3 ? glviz::PixelFormat::kBgr8 : glviz::PixelFormat::kGray8};
+  if (!texture.upload(view)) {
+    spdlog::error("texture upload failed: {}x{} stride {} bytes", view.width, view.height, view.stride);
+  }
   return texture;
 }
 
@@ -172,7 +175,7 @@ glviz::Texture& uploadPair(glviz::Texture& texture, const cv::Mat& left, const c
 /// Space: next frame, P: play/pause, Esc or closing the window: quit (returns false).
 bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const glviz::Texture& after,
                      ViewerControls& controls, std::size_t index, std::size_t count, std::int64_t timestampNs) {
-  while (window.begin_frame()) {
+  while (window.beginFrame()) {
     bool next = controls.playing;
     bool quit = false;
 
@@ -191,13 +194,13 @@ bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const 
     if (ImGui::IsKeyPressed(ImGuiKey_P, false)) controls.playing = !controls.playing;
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) quit = true;
 
-    const glviz::ImageOptions options{.row_line_step = controls.rowLines ? controls.lineStep : 0};
+    const glviz::ImageOptions options{.rowLineStep = controls.rowLines ? controls.lineStep : 0};
     if (ImGui::Begin(kBeforeWindow)) glviz::image(before, options);
     ImGui::End();
     if (ImGui::Begin(kAfterWindow)) glviz::image(after, options);
     ImGui::End();
 
-    window.end_frame();
+    window.endFrame();
     if (quit) return false;
     if (next) return true;
   }
@@ -291,14 +294,15 @@ struct Viewer final {
 #ifdef ORB_HAVE_VIEWER
   std::optional<Viewer> viewer;
   if (opts.show) {
-    auto window = glviz::Window::create(
-        {.title = "stereo_euroc: rectification check", .dock_rows = {kBeforeWindow, kAfterWindow}});
+    auto window = glviz::Window::create({.title = "stereo_euroc: rectification check",
+                                         .dockRows = {kBeforeWindow, kAfterWindow},
+                                         .log = [](std::string_view message) { spdlog::warn("glviz: {}", message); }});
     if (!window) {
       spdlog::error("cannot open the viewer: {}", window.error().message);
       return EXIT_FAILURE;
     }
     viewer.emplace(std::move(*window), opts.lineStep);
-    spdlog::info("viewer: OpenGL {}", viewer->window.gl_version());
+    spdlog::info("viewer: OpenGL {}", viewer->window.glVersion());
   }
 #endif
 
