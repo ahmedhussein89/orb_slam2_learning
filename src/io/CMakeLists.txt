@@ -1,7 +1,8 @@
-# orb_slam2_io: EuRoC loader, stereo rectifier, TUM trajectory writer and the depth overlay debug dump. Depends on
+# orb_slam2_io: EuRoC loader, ground truth and ATE, stereo rectifier, TUM trajectory writer, depth overlay debug dump.
 # core (calibration structs), OpenCV (image decoding, remap) and Sophus (poses).
 add_library(orb_slam2_io STATIC
   depth_overlay.cpp
+  euroc_groundtruth.cpp
   euroc_loader.cpp
   stereo_rectifier.cpp
   tum_writer.cpp

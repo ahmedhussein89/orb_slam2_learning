@@ -3,6 +3,7 @@ include(GoogleTest)
 add_executable(orb_slam2_tests
   config_test.cpp
   depth_overlay_test.cpp
+  euroc_groundtruth_test.cpp
   fast_grid_test.cpp
   frame_test.cpp
   image_pyramid_test.cpp
