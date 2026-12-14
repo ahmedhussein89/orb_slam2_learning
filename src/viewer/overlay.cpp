@@ -24,8 +24,8 @@ std::optional<OverlayPoint> projectToImage(double x, double y, double z, double 
 }
 
 TopDownFit fitTopDown(const std::vector<TopDownPoint>& points, float canvasWidth, float canvasHeight, float margin) {
-  const double width = canvasWidth;
-  const double height = canvasHeight;
+  const double width = static_cast<double>(canvasWidth);
+  const double height = static_cast<double>(canvasHeight);
   if (points.empty()) return {.scale = 1.0, .offsetX = width / 2.0, .offsetY = height / 2.0};
   const auto [minX, maxX] = std::ranges::minmax(points | std::views::transform(&TopDownPoint::x));
   const auto [minZ, maxZ] = std::ranges::minmax(points | std::views::transform(&TopDownPoint::z));
