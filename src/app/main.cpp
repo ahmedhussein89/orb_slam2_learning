@@ -3,7 +3,9 @@
 #include "io/depth_overlay.hpp"
 #include "io/euroc_loader.hpp"
 #include "io/stereo_rectifier.hpp"
+#include "io/tum_writer.hpp"
 #include "map/frame.hpp"
+#include "tracking/tracker.hpp"
 
 #include <CLI/CLI.hpp>
 #ifdef ORB_HAVE_VIEWER
@@ -29,6 +31,7 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -36,12 +39,14 @@ struct Options final {
   std::filesystem::path settingsPath;
   std::filesystem::path sequenceDir;
   std::filesystem::path outputDir;
-  std::filesystem::path depthDir;  ///< Empty = no depth overlay dump.
-  std::size_t maxFrames = 0;       ///< 0 = all frames.
+  std::filesystem::path depthDir;                              ///< Empty = no depth overlay dump.
+  std::filesystem::path trajectoryPath{"trajectory_tum.txt"};  ///< TUM output of --track.
+  std::size_t maxFrames = 0;                                   ///< 0 = all frames.
   std::size_t saveEvery = 50;
   int lineStep = 20;
   bool verbose = false;
   bool show = false;
+  bool track = false;
 };
 
 /// Parses the command line. On `--help` or a bad flag the error is the exit code to return (0 for `--help`).
@@ -58,6 +63,11 @@ struct Options final {
   app.add_option("-o,--output", o.outputDir, "Save side-by-side rectified pairs with row lines into this directory");
   app.add_option("--dump-depth", o.depthDir,
                  "Extract ORB features, match stereo and save a depth overlay of every --save-every-th pair here");
+  app.add_flag("--track", o.track,
+               "Run the visual odometry (stereo, motion model + pose optimization) and write the camera trajectory");
+  app.add_option("--trajectory", o.trajectoryPath,
+                 "TUM trajectory written by --track: cam0 pose T_wc per tracked frame (cam0 frame, not the IMU body "
+                 "frame: convert with T_BS before evo, see tools/eval)");
   app.add_option("--max-frames", o.maxFrames, "Stop after this many frames (0 = all)");
   app.add_option("--save-every", o.saveEvery, "Save every N-th pair to --output and --dump-depth")
       ->check(CLI::PositiveNumber);
@@ -115,14 +125,11 @@ struct Options final {
   return file;
 }
 
-/// Builds the frame of a rectified pair (features + stereo depth) and writes the depth overlay as
-/// `<depthDir>/<timestamp_ns>.png`. Logs the keypoint and stereo match counts.
+/// Writes the depth overlay of `frame` (built from the rectified left image `left`) as `<depthDir>/<timestamp_ns>.png`.
+/// Logs the keypoint and stereo match counts.
 [[nodiscard]] std::expected<void, std::string> dumpDepthOverlay(const std::filesystem::path& depthDir,
-                                                                std::int64_t timestampNs, const orb::StereoImages& pair,
-                                                                const orb::StereoCamera& camera,
-                                                                const orb::OrbExtractor& extractor,
-                                                                const orb::FrameParams& frameParams) {
-  const orb::Frame frame = orb::buildFrame(pair.left, pair.right, timestampNs, camera, extractor, frameParams);
+                                                                std::int64_t timestampNs, const cv::Mat& left,
+                                                                const orb::Frame& frame) {
   const auto nMatched = static_cast<std::size_t>(std::ranges::count_if(frame.depth, [](float d) { return d > 0.0F; }));
   spdlog::info("t={} keypoints L/R {}/{}, stereo matches {} ({:.0f} %)", timestampNs, frame.keypoints.size(),
                frame.keypointsRight.size(), nMatched,
@@ -131,7 +138,7 @@ struct Options final {
                    : 100.0 * static_cast<double>(nMatched) / static_cast<double>(frame.keypoints.size()));
 
   const auto file = depthDir / (std::to_string(timestampNs) + ".png");
-  if (const auto written = orb::writeDepthOverlay(file, pair.left, frame.keypoints, frame.depth); !written) {
+  if (const auto written = orb::writeDepthOverlay(file, left, frame.keypoints, frame.depth); !written) {
     return std::unexpected(written.error().message);
   }
   return {};
@@ -298,6 +305,13 @@ struct Viewer final {
   double totalMs = 0.0;
   std::size_t processed = 0;
 
+  // Visual odometry (--track): one tracker for the whole sequence; poses are collected and written at the end.
+  orb::Tracker tracker;
+  std::vector<orb::TimedPose> trajectory;
+  std::size_t nLost = 0;
+  double buildMs = 0.0;  // buildFrame: features + stereo matching
+  double trackMs = 0.0;  // Tracker::track only
+
   for (std::size_t i = 0; i < nFrames; ++i) {
     const orb::StereoPairPaths& paths = (*pairs)[i];
 
@@ -333,12 +347,32 @@ struct Viewer final {
       spdlog::debug("saved {}", saved->string());
     }
 
-    if (!opts.depthDir.empty() && i % opts.saveEvery == 0) {
-      if (const auto dumped =
-              dumpDepthOverlay(opts.depthDir, paths.timestamp_ns, *rectified, stereoCamera, extractor, frameParams);
-          !dumped) {
+    // One frame (features + stereo depth) serves both the depth dump and the tracker.
+    const bool dumpDepth = !opts.depthDir.empty() && i % opts.saveEvery == 0;
+    std::optional<orb::Frame> frame;
+    if (dumpDepth || opts.track) {
+      const auto buildStart = std::chrono::steady_clock::now();
+      frame.emplace(
+          orb::buildFrame(rectified->left, rectified->right, paths.timestamp_ns, stereoCamera, extractor, frameParams));
+      buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildStart).count();
+    }
+
+    if (dumpDepth) {
+      if (const auto dumped = dumpDepthOverlay(opts.depthDir, paths.timestamp_ns, rectified->left, *frame); !dumped) {
         spdlog::error("{}", dumped.error());
         return EXIT_FAILURE;
+      }
+    }
+
+    if (opts.track) {
+      const auto trackStart = std::chrono::steady_clock::now();
+      const orb::TrackingResult result = tracker.track(*frame);
+      trackMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - trackStart).count();
+      if (result.state == orb::TrackingState::ok) {
+        // The trajectory is T_wc (camera center and orientation in the world), as evo expects.
+        trajectory.push_back({.timestamp_ns = paths.timestamp_ns, .pose = result.tcw.inverse()});
+      } else {
+        ++nLost;
       }
     }
 
@@ -351,6 +385,16 @@ struct Viewer final {
 
   if (processed > 0) {
     spdlog::info("rectified {} pairs, mean {:.3f} ms per pair", processed, totalMs / static_cast<double>(processed));
+  }
+  if (opts.track) {
+    const double perFrame = processed > 0 ? 1.0 / static_cast<double>(processed) : 0.0;
+    spdlog::info("tracked {} of {} frames ({} without pose), mean per frame: {:.1f} ms buildFrame, {:.1f} ms tracking",
+                 trajectory.size(), processed, nLost, buildMs * perFrame, trackMs * perFrame);
+    if (const auto written = orb::write_tum_trajectory(opts.trajectoryPath, trajectory); !written) {
+      spdlog::error("{}", written.error().message);
+      return EXIT_FAILURE;
+    }
+    spdlog::info("trajectory written to {}", opts.trajectoryPath.string());
   }
   return EXIT_SUCCESS;
 }

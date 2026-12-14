@@ -6,6 +6,7 @@ Trajectory evaluation for EuRoC sequences. Standard library only, except `evo_ap
 |------|---------|
 | `cam0_to_body.py` | Converts a TUM estimate in the cam0 frame to the IMU body frame using `T_BS` from `cam0/sensor.yaml`. |
 | `gt_to_tum.py` | Converts EuRoC `state_groundtruth_estimate0/data.csv` to TUM (seconds, x y z w). |
+| `ate.py` | Dependency-free ATE: cam0 -> body conversion, time association, SE(3) Horn alignment, prints RMSE / mean / median / max and path lengths. For machines without evo or numpy. |
 | `eval_ape.sh` | Runs both conversions, then `evo_ape ... -a`. |
 
 ## Usage
@@ -24,6 +25,15 @@ python3 tools/eval/gt_to_tum.py <seq>/mav0/state_groundtruth_estimate0/data.csv 
 python3 tools/eval/cam0_to_body.py <seq>/mav0/cam0/sensor.yaml est_cam0.tum est_body.tum
 python3 tools/eval/cam0_to_body.py --self-test
 ```
+
+Quick ATE without evo (pure Python, no numpy):
+
+```bash
+python3 tools/eval/ate.py <estimate_cam0.tum> <seq>/mav0/state_groundtruth_estimate0/data.csv <seq>/mav0/cam0/sensor.yaml
+python3 tools/eval/ate.py --self-test
+```
+
+It applies the same conversion and an SE(3) alignment without scale, like `evo_ape -a`; the numbers should agree with evo to the printed digits (evo associates with `--t_max_diff 0.01` by default, `ate.py` uses 20 ms: set `--max-dt 0.01` to match).
 
 Alternative for the ground truth, if evo is installed: `evo_traj euroc data.csv --save_as_tum`.
 

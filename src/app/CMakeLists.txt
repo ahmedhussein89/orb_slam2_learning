@@ -8,6 +8,7 @@ target_link_libraries(stereo_euroc PRIVATE
   orb_slam2::features
   orb_slam2::io
   orb_slam2::map
+  orb_slam2::tracking
   opencv_core
   opencv_imgproc
   opencv_calib3d
