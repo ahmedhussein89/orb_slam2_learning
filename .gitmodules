@@ -1,0 +1,3 @@
+[submodule "thirdparty/glviz"]
+	path = thirdparty/glviz
+	url = https://github.com/ahmedhussein89/glviz.git

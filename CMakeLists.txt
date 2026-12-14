@@ -24,6 +24,9 @@ include(CopyCompileCommands)  # copies build/<preset>/compile_commands.json to t
 option(ORB_BUILD_TESTS "Build the gtest unit tests (vcpkg feature: tests)" OFF)
 option(ORB_BUILD_BENCHMARKS "Build the Google Benchmark micro-benchmarks (vcpkg feature: benchmarks)" OFF)
 option(ORB_BUILD_VIEWER "Use glviz (overlay port ports/glviz) for stereo_euroc --show (vcpkg feature: viewer)" OFF)
+# Dev only: build thirdparty/glviz in-tree (add_subdirectory) instead of the vcpkg overlay port, so glviz edits are
+# picked up without refreshing GLVIZ_REF. Needs glfw3 and glbinding from vcpkg (feature 'viewer' still required).
+option(ORB_GLVIZ_FROM_SOURCE "With ORB_BUILD_VIEWER: add_subdirectory(thirdparty/glviz), no GLVIZ_REF check" OFF)
 
 if(ORB_BUILD_VIEWER AND NOT "viewer" IN_LIST VCPKG_MANIFEST_FEATURES)
   message(FATAL_ERROR "ORB_BUILD_VIEWER=ON needs the vcpkg feature 'viewer': add it to VCPKG_MANIFEST_FEATURES "
@@ -43,7 +46,10 @@ endif()
 find_package(spdlog CONFIG REQUIRED)
 find_package(CLI11 CONFIG REQUIRED)
 # glviz (thirdparty/glviz submodule) is built by vcpkg through the overlay port ports/glviz.
-if(ORB_BUILD_VIEWER)
+if(ORB_BUILD_VIEWER AND ORB_GLVIZ_FROM_SOURCE)
+  add_subdirectory(thirdparty/glviz EXCLUDE_FROM_ALL)  # defines the alias glviz::glviz
+elseif(ORB_BUILD_VIEWER)
+  include(GlvizPortCheck)  # GLVIZ_REF must match the submodule HEAD; port/glviz metadata must agree
   find_package(glviz CONFIG REQUIRED)
 endif()
 

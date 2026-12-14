@@ -1,7 +1,7 @@
 {
   "name": "glviz",
   "version": "0.1.0",
-  "port-version": 1,
+  "port-version": 6,
   "description": "Image viewer on OpenGL 3.1, glbinding, GLFW and Dear ImGui (docking). Built from thirdparty/glviz.",
   "dependencies": [
     "glfw3",
