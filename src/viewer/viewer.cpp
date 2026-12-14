@@ -1,9 +1,11 @@
 #include "viewer/viewer.hpp"
 
 #include <glviz/image_widget.hpp>
+#include <glviz/scene_view.hpp>
 #include <imgui.h>
 #include <spdlog/spdlog.h>
 
+#include <array>
 #include <format>
 #include <string_view>
 #include <utility>
@@ -101,13 +103,53 @@ void drawTrajectory(const std::vector<TopDownPoint>& trajectory) {
   ImGui::End();
 }
 
+constexpr const char* kMapWindow = "Map";
+constexpr float kMapHeight = 300.0F;
+constexpr float kAxisLength = 1.0F;
+
+/// The 3D map panel: world axes (x red, y green, z blue) and the current camera. LMB drag orbits, RMB or MMB drag
+/// pans, the wheel zooms; the mouse is read from ImGui only while the panel is hovered (or a drag started in it).
+void drawMap(glviz::SceneView& view, OrbitCamera& camera, const ViewerControls& controls,
+             const TrackingOverlay* overlay) {
+  OrbitCamera::Vec3 position{0.0F, 0.0F, 0.0F};
+  if (overlay != nullptr && !overlay->trajectory.empty()) {
+    position = {static_cast<float>(overlay->trajectory.back().x), 0.0F,
+                static_cast<float>(overlay->trajectory.back().z)};
+  }
+  if (controls.followCamera) camera.follow(position);
+
+  const std::array<glviz::ColorVertex, 6> axes{{{0.0F, 0.0F, 0.0F, 255, 60, 60, 255},
+                                                {kAxisLength, 0.0F, 0.0F, 255, 60, 60, 255},
+                                                {0.0F, 0.0F, 0.0F, 60, 255, 60, 255},
+                                                {0.0F, kAxisLength, 0.0F, 60, 255, 60, 255},
+                                                {0.0F, 0.0F, 0.0F, 80, 120, 255, 255},
+                                                {0.0F, 0.0F, kAxisLength, 80, 120, 255, 255}}};
+  const std::array<glviz::ColorVertex, 1> cameraPoint{{{position[0], position[1], position[2], 255, 200, 0, 255}}};
+  glviz::Scene scene;
+  scene.points = cameraPoint;
+  scene.lines = axes;
+  scene.view = camera.view();
+  scene.pointSize = 6.0F * dpiScale();
+
+  placePanel(kPanelWidth, kMapHeight, 524.0F);
+  const glviz::PanelInfo info =
+      view.draw(kMapWindow, scene, [](float aspect) { return OrbitCamera::projection(aspect); });
+  if (!info.drawn || !(info.hovered || info.active)) return;
+  const ImGuiIO& io = ImGui::GetIO();
+  if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) camera.orbit(io.MouseDelta.x, io.MouseDelta.y);
+  if (ImGui::IsMouseDown(ImGuiMouseButton_Right) || ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
+    camera.pan(io.MouseDelta.x, io.MouseDelta.y, info.size.y);
+  }
+  if (info.hovered) camera.zoom(io.MouseWheel);
+}
+
 /// Shows the raw pair (before) and the rectified pair (after) and renders until the user steps on.
 /// Space: next frame, P: play/pause, Esc or closing the window: quit (returns false).
 /// The keys are ignored while a widget wants the keyboard (a focused slider or text field). Space and P ignore key
 /// repeat (holding them down must not skip frames or flip play/pause); Esc is a one-shot as well.
 bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const glviz::Texture& after,
-                     ViewerControls& controls, std::size_t index, std::size_t count, std::int64_t timestampNs,
-                     const TrackingOverlay* overlay) {
+                     glviz::SceneView& map, OrbitCamera& camera, ViewerControls& controls, std::size_t index,
+                     std::size_t count, std::int64_t timestampNs, const TrackingOverlay* overlay) {
   bool firstFrame = true;
   // Paused: sleep until an event instead of spinning (but not before the first frame of this call).
   while (window.beginFrame(!controls.playing && !firstFrame)) {
@@ -126,6 +168,9 @@ bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const 
         ImGui::Checkbox("Matches", &controls.matches);
         ImGui::Checkbox("Map points", &controls.mapPoints);
       }
+      ImGui::Checkbox("Follow camera", &controls.followCamera);
+      if (ImGui::Button("Top view")) camera.topView();
+      if (ImGui::Button("Reset view")) camera.reset();
       ImGui::SetNextItemWidth(120.0F * dpiScale());
       ImGui::SliderInt("step [px]", &controls.lineStep, 2, 100);
       if (ImGui::Button("Quit (Esc)")) quit = true;
@@ -152,6 +197,7 @@ bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const 
       drawStats(overlay->stats);
       drawTrajectory(overlay->trajectory);
     }
+    drawMap(map, camera, controls, overlay);
 
     window.endFrame();
     if (quit) return false;
@@ -175,8 +221,8 @@ std::expected<std::unique_ptr<Viewer>, std::string> Viewer::create(const std::st
 
 bool Viewer::show(const glviz::ImageView& before, const glviz::ImageView& after, std::size_t index, std::size_t count,
                   std::int64_t timestampNs, const TrackingOverlay* overlay) {
-  return showBeforeAfter(window_, upload(before_, before), upload(after_, after), controls_, index, count, timestampNs,
-                         overlay);
+  return showBeforeAfter(window_, upload(before_, before), upload(after_, after), map_, camera_, controls_, index,
+                         count, timestampNs, overlay);
 }
 
 }  // namespace orb::viewer

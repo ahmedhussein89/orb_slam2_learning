@@ -1,7 +1,9 @@
 #pragma once
 
+#include "viewer/orbit_camera.hpp"
 #include "viewer/overlay.hpp"
 
+#include <glviz/scene_view.hpp>
 #include <glviz/texture.hpp>
 #include <glviz/window.hpp>
 
@@ -22,6 +24,7 @@ struct ViewerControls final {
   bool keypoints = true;
   bool matches = true;
   bool mapPoints = true;
+  bool followCamera = false;
 };
 
 /// The window, its textures and the controls. The window is declared first so that it is destroyed last:
@@ -46,6 +49,8 @@ class Viewer final {
   glviz::Window window_;
   glviz::Texture before_;
   glviz::Texture after_;
+  glviz::SceneView map_;
+  OrbitCamera camera_;
   ViewerControls controls_;
 };
 

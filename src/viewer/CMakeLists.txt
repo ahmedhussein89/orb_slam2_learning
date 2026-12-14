@@ -3,6 +3,7 @@
 add_library(orb_slam2_viewer STATIC
   viewer.cpp
   overlay.cpp
+  orbit_camera.cpp
 )
 add_library(orb_slam2::viewer ALIAS orb_slam2_viewer)
 target_include_directories(orb_slam2_viewer PUBLIC ${PROJECT_SOURCE_DIR}/src)
