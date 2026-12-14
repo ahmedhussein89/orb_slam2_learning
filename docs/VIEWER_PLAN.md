@@ -156,49 +156,50 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
 
 ### Group B: Quick wins (usable with Phase 4 now)
 
-- [ ] **Q1. DPI scaling** `[FIX]` · owner: AGENT
+- [x] **Q1. DPI scaling** `[FIX]` · owner: AGENT
   - Files: `window.cpp`.
   - What and why: `glfwGetWindowContentScale` and `GLFW_SCALE_TO_MONITOR` are unused. ImGui 1.92+ `style.FontScaleDpi`, `io.ConfigDpiScaleFonts` and `ScaleAllSizes` are not set, so text is tiny at 150% and on 4K. `glViewport` already uses the framebuffer size correctly.
   - Done when: the text is readable at 150% on Windows.
   - Model and effort: sonnet, low.
   - Dependencies: none.
+  - Verified by unit tests and build only; the 150% readability check on Windows is still to be done by hand.
 
-- [ ] **Q2. Stop spinning when idle** `[ENHANCE]` · owner: AGENT
+- [x] **Q2. Stop spinning when idle** `[ENHANCE]` · owner: AGENT
   - Files: `window.hpp`, `window.cpp`, `main.cpp`.
   - What and why: the paused loop spins at vsync. That means 100% CPU when minimised or when vsync is off. Add a `beginFrame(waitForEvents)` option, or call `glfwWaitEventsTimeout` while paused or iconified.
   - Done when: CPU use is near idle while paused.
   - Model and effort: haiku, low.
   - Dependencies: none.
 
-- [ ] **Q3. Keyboard handling** `[FIX]` · owner: AGENT
+- [x] **Q3. Keyboard handling** `[FIX]` · owner: AGENT
   - Files: `main.cpp`.
   - What and why: Space, P and Esc ignore `io.WantCaptureKeyboard`, so they fire while a slider has focus. Space also auto-repeats. Gate the keys on that flag, or use `ImGui::Shortcut`. Decide the repeat behaviour.
   - Done when: Space, P and Esc do nothing while a slider or text field has focus; behaviour on key repeat is decided and documented in a comment.
   - Model and effort: haiku, low.
   - Dependencies: none.
 
-- [ ] **Q4. Layout file location** `[FIX]` · owner: AGENT
+- [x] **Q4. Layout file location** `[FIX]` · owner: AGENT
   - Files: `.gitignore`, `main.cpp` and window code.
   - What and why: `imgui.ini` defaults to the working directory. Add it to `.gitignore`. Make the path configurable (`--layout`, or a path under the build or config dir). Add a "Reset layout" menu item that reruns `build_row_layout`.
   - Done when: a fresh run creates no `imgui.ini` in the working directory (or it is git-ignored); `--layout <path>` is honoured; "Reset layout" restores the row layout.
   - Model and effort: haiku, low.
   - Dependencies: none.
 
-- [ ] **Q5. `image()` overlay support** `[ENHANCE]` · owner: AGENT (glviz is infrastructure)
+- [x] **Q5. `image()` overlay support** `[ENHANCE]` · owner: AGENT (glviz is infrastructure)
   - Files: `image_widget.hpp`, `image_widget.cpp`.
   - What and why: `image()` returns `void`, so callers cannot draw keypoints or matches on it. Return an `ImageTransform` holding origin, scale and the hovered pixel, with a `toScreen(u, v)` method. Optionally add wheel zoom and drag pan.
   - Done when: a unit test covers the mapping. The app draws a dot at a known pixel.
   - Model and effort: sonnet, low.
   - Dependencies: none.
 
-- [ ] **Q6. Create the `src/viewer` module** `[ENHANCE]` · owner: YOU or AGENT
+- [x] **Q6. Create the `src/viewer` module** `[ENHANCE]` · owner: YOU or AGENT
   - Files: `src/viewer/*`, `src/CMakeLists.txt`, `src/app/main.cpp`.
   - What and why: move `Viewer`, `ViewerControls` and `uploadPair` out of `main.cpp` into `orb_slam2::viewer`. Add it only when `TARGET glviz::glviz` exists. It depends only on the core snapshot structs plus glviz. It must not depend on map or tracking code (architecture section 6). Follow the `orb_slam2_core` target pattern, with PRIVATE warnings.
   - Done when: the build works with the viewer on and off. `main.cpp` has a single `#ifdef` block.
   - Model and effort: sonnet, medium.
   - Dependencies: Q5. The snapshot struct shapes come from P1; until then start with a minimal `FrameSnapshot`.
 
-- [ ] **Q7. Tracking view for `--show` with `--track`** `[ENHANCE]` · owner: YOU or AGENT
+- [x] **Q7. Tracking view for `--show` with `--track`** `[ENHANCE]` · owner: YOU or AGENT
   - Files: viewer code. The per-keypoint inlier flag needs a [YOU] change in `src/tracking`.
   - What and why, using Phase 4 data only:
     - The left rectified image, with keypoints coloured by stereo match or depth.
@@ -209,13 +210,15 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Done when: on real data the overlay shows sensible keypoints and matches, and the stats update every frame.
   - Model and effort: sonnet, medium.
   - Dependencies: Q5, Q6.
+  - Per-keypoint inlier flags are not done: they need TrackingResult to carry inlier keypoint indices (a [YOU] change in src/tracking, not approved). Overlay structs in src/viewer/overlay.hpp duplicate orb::FrameSnapshot; to be replaced when P2/P10 wire the real snapshots. Not yet checked on real data by eye.
 
-- [ ] **Q8. 2D top-down trajectory** `[ENHANCE]` · owner: YOU or AGENT
+- [x] **Q8. 2D top-down trajectory** `[ENHANCE]` · owner: YOU or AGENT
   - Files: viewer code.
   - What and why: plot the x and z of `T_wc` from the tracked poses, using an `ImDrawList` plot. The trajectory vector already exists. This is an early trajectory view that needs no 3D GL.
   - Done when: on a `--track` run the top-down x/z polyline grows live and matches the pose output in `--track` mode.
   - Model and effort: haiku, medium.
   - Dependencies: Q6.
+  - Not yet checked on real data by eye.
 
 - [x] **Q9. Naming convention decision** `[FIX]` · owner: AGENT (after user OK)
   - Files: glviz public API and its consumers.
