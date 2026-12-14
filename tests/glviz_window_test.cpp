@@ -8,9 +8,13 @@
 #include <glviz/window.hpp>
 #include <gtest/gtest.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <format>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -171,6 +175,82 @@ TEST(GlvizWindow, GlfwErrorIsLogged) {
 
   glfwGetKey(glfwGetCurrentContext(), -2);  // invalid key: GLFW_INVALID_ENUM
   EXPECT_NE(messages.find("GLFW error"), std::string::npos) << messages;
+}
+
+TEST(GlvizWindow, NoIniFileByDefault) { EXPECT_TRUE(glviz::WindowOptions{}.iniFile.empty()); }
+
+// Smoke test: only an upper bound (a lower bound would be flaky, see below).
+TEST(GlvizWindow, WaitForEventsSmokeTest) {
+  auto window = glviz::Window::create(testOptions());
+  GLVIZ_REQUIRE_WINDOW(window);
+
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_TRUE(window->beginFrame(true));
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  window->endFrame();
+  // No lower bound: pending window-system events (map, expose) legitimately end the wait early.
+  EXPECT_LT(elapsed, std::chrono::seconds(5));
+}
+
+TEST(GlvizWindow, ResetLayoutRebuildsRowLayout) {
+  auto options = testOptions();
+  options.dockRows = {"rowA", "rowB"};
+  auto window = glviz::Window::create(std::move(options));
+  GLVIZ_REQUIRE_WINDOW(window);
+
+  ASSERT_TRUE(window->beginFrame());
+  const ImGuiID dockspaceId = ImGui::GetID("glviz.dockspace");
+  ASSERT_NE(ImGui::DockBuilderGetNode(dockspaceId), nullptr);
+  EXPECT_TRUE(ImGui::DockBuilderGetNode(dockspaceId)->IsSplitNode());
+  window->endFrame();
+
+  // Destroy the layout, as if the user had rearranged it: the dock space comes back unsplit.
+  ImGui::DockBuilderRemoveNode(dockspaceId);
+  ASSERT_TRUE(window->beginFrame());
+  ASSERT_NE(ImGui::DockBuilderGetNode(dockspaceId), nullptr);
+  EXPECT_FALSE(ImGui::DockBuilderGetNode(dockspaceId)->IsSplitNode());
+  window->endFrame();
+
+  window->resetLayout();
+  ASSERT_TRUE(window->beginFrame());
+  ASSERT_NE(ImGui::DockBuilderGetNode(dockspaceId), nullptr);
+  EXPECT_TRUE(ImGui::DockBuilderGetNode(dockspaceId)->IsSplitNode());
+  window->endFrame();
+}
+
+TEST(GlvizWindow, IniFileIsWrittenOnDestroy) {
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / std::format("glviz_window_test_{}.ini", std::this_thread::get_id());
+  std::filesystem::remove(path);
+  {
+    auto options = testOptions();
+    options.iniFile = path.string();
+    auto window = glviz::Window::create(std::move(options));
+    GLVIZ_REQUIRE_WINDOW(window);
+    ASSERT_TRUE(window->beginFrame());  // the first frame marks the settings as loaded, so they are saved on exit
+    window->endFrame();
+    EXPECT_FALSE(std::filesystem::exists(path));
+  }
+  const bool written = std::filesystem::exists(path);
+  std::filesystem::remove(path);
+  EXPECT_TRUE(written);
+}
+
+TEST(GlvizWindow, CapToWorkAreaShrinksOnlyWhenTooBig) {
+  const glviz::WindowSize capped = glviz::capToWorkArea({2400, 1350}, 1920, 1080);
+  EXPECT_EQ(capped.width, 1728);  // 90 % of the work area
+  EXPECT_EQ(capped.height, 972);
+  const glviz::WindowSize small = glviz::capToWorkArea({800, 600}, 1920, 1080);
+  EXPECT_EQ(small.width, 800);  // never grows
+  EXPECT_EQ(small.height, 600);
+  const glviz::WindowSize oneAxis = glviz::capToWorkArea({1000, 1000}, 1920, 1080);
+  EXPECT_EQ(oneAxis.width, 1000);
+  EXPECT_EQ(oneAxis.height, 972);
+}
+
+TEST(GlvizWindow, CapToWorkAreaIgnoresUnknownWorkArea) {
+  EXPECT_EQ(glviz::capToWorkArea({2400, 1350}, 0, 0).width, 2400);
+  EXPECT_EQ(glviz::capToWorkArea({2400, 1350}, -1, 1080).height, 1350);
 }
 
 }  // namespace

@@ -11,3 +11,6 @@ compile_commands.json
 # Datasets and generated results (large, never commit)
 /data/
 *.tum
+
+# ImGui layout written by the viewer when run from the source tree
+imgui.ini

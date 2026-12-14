@@ -4,7 +4,7 @@
 # the glviz commit this port was last synced with: this file is hashed into the port ABI, so changing the ref
 # triggers a rebuild. The root CMakeLists.txt checks it against `git -C thirdparty/glviz rev-parse HEAD`
 # (ORB_BUILD_VIEWER=ON). After moving the submodule pointer run: tools/update_glviz_ref.sh
-set(GLVIZ_REF 3258322d358b514f9226a56eed4af61d5eb1c613)
+set(GLVIZ_REF 3d796510ec6622518a79433ad3142bd7f0d8eec8)
 
 set(SOURCE_PATH "${CMAKE_CURRENT_LIST_DIR}/../../thirdparty/glviz")
 if(NOT EXISTS "${SOURCE_PATH}/CMakeLists.txt")
