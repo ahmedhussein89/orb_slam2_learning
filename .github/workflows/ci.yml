@@ -32,9 +32,17 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build gcc-14 g++-14 clang-18 pkg-config
+          sudo apt-get install -y ninja-build gcc-14 g++-14 clang-19 pkg-config
           # vcpkg ports need these to build (OpenCV, glog, ...).
           sudo apt-get install -y autoconf automake libtool
+          # The presets name the compilers unversioned (gcc, g++, clang, clang++), which on the
+          # runner are GCC 13 and Clang 18. GCC 13 gives false -Wnull-dereference errors in libstdc++
+          # at -O3, and Clang 18 reports __cpp_concepts < 202002L so libstdc++ hides std::expected
+          # (needs Clang 19+). Point the unversioned names at the supported versions.
+          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 100
+          sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 100
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
+          sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
 
       # The runner's preinstalled LLVM (20) is older than what the MSVC STL in the runner's
       # Visual Studio requires (STL1000: "expected Clang 22 or newer"). Upgrade it in place
@@ -99,6 +107,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build gcc-14 g++-14 pkg-config
           sudo apt-get install -y autoconf automake libtool
+          # The preset names g++ unversioned (GCC 13 on the runner): use GCC 14 (see the build job).
+          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 100
+          sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 100
           # glfw3 / OpenGL build deps, and a virtual display for the window tests.
           sudo apt-get install -y libxinerama-dev libxcursor-dev xorg-dev libglu1-mesa-dev xvfb libgl1-mesa-dri
 
