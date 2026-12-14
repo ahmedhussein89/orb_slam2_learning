@@ -383,12 +383,12 @@ Rectification = warping both images so matching points lie on the same image row
 - [x] **[AGENT]** TUM trajectory writer (`src/io`).
 - [x] **[AGENT]** Eval scripts in `tools/eval/`: evo commands + cam0 → body frame conversion using `T_BS`.
 - [x] **[AGENT]** Config loader (`src/core`) using `cv::FileStorage`, returning `std::expected`.
-- [ ] **[YOU]** Rectifier: build maps once with `cv::initUndistortRectifyMap`, then `cv::remap` per frame.
-- [ ] **[YOU]** `StereoCamera`: project, unproject, depth = bf / disparity.
+- [x] **[YOU]** Rectifier: build maps once with `cv::initUndistortRectifyMap`, then `cv::remap` per frame.
+- [x] **[YOU]** `StereoCamera`: project, unproject, depth = bf / disparity.
 
 **Exit criteria**
 
-- [ ] Hand-matched features in a rectified pair have a mean row difference < 1 px.
+- [ ] Hand-matched features in a rectified pair have a mean row difference < 1 px. (not checked yet: needs a real EuRoC pair; the rectifier is verified on a synthetic calibration only, `tests/stereo_rectifier_test.cpp`)
 
 ---
 
@@ -404,19 +404,19 @@ ORB = Oriented FAST + Rotated BRIEF. FAST = a fast corner detector. BRIEF = a bi
 
 **Tasks**
 
-- [ ] **[YOU]** Image pyramid: scale factor 1.2, 8 levels.
-- [ ] **[YOU]** FAST per grid cell, threshold 20, fallback to 7 if a cell has too few corners.
-- [ ] **[YOU]** Quadtree distribution: spread keypoints evenly over the image.
-- [ ] **[YOU]** Orientation by intensity centroid, using the `umax` circular patch.
-- [ ] **[YOU]** Gaussian blur before computing descriptors.
-- [ ] **[YOU]** rBRIEF 256-bit descriptor with the original `bit_pattern_31`.
-- [ ] **[AGENT]** gtest: rotation invariance, keypoint count, distribution, descriptor determinism.
-- [ ] **[AGENT]** Google Benchmark for the extractor.
+- [x] **[YOU]** Image pyramid: scale factor 1.2, 8 levels.
+- [x] **[YOU]** FAST per grid cell, threshold 20, fallback to 7 if a cell has too few corners.
+- [x] **[YOU]** Quadtree distribution: spread keypoints evenly over the image.
+- [x] **[YOU]** Orientation by intensity centroid, using the `umax` circular patch.
+- [x] **[YOU]** Gaussian blur before computing descriptors.
+- [x] **[YOU]** rBRIEF 256-bit descriptor with the original `bit_pattern_31`.
+- [x] **[AGENT]** gtest: rotation invariance, keypoint count, distribution, descriptor determinism.
+- [x] **[AGENT]** Google Benchmark for the extractor.
 
 **Exit criteria**
 
-- [ ] About 1200 well-distributed keypoints per image.
-- [ ] Extractor timing is tracked in the benchmark.
+- [x] About 1200 well-distributed keypoints per image. (synthetic only; real MH_01 frame check pending)
+- [x] Extractor timing is tracked in the benchmark (`benchmarks/extractor_benchmark.cpp`).
 
 ---
 
@@ -666,13 +666,13 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 ## 9. Agent task list (consolidated)
 
 ### Phase 0
-- [ ] `vcpkg.json` with pinned baseline and features `viewer`, `tests`, `benchmarks`, `profiling`
-- [ ] `CMakePresets.json` (msvc, clang-cl, gcc, clang; debug/release; asan; tsan on Linux)
-- [ ] Warnings-as-errors policy
-- [ ] `.clang-format`
-- [ ] GitHub Actions CI (Windows + Linux) with vcpkg binary caching
-- [ ] Eigen 5 + Sophus + Ceres compile-and-run smoke test (fallback: Eigen 3.4.x override)
-- [ ] gtest and Google Benchmark wiring
+- [x] `vcpkg.json` with pinned baseline and features `viewer`, `tests`, `benchmarks`, `profiling`
+- [x] `CMakePresets.json` (msvc, clang-cl, gcc, clang; debug/release; asan; tsan on Linux)
+- [x] Warnings-as-errors policy
+- [x] `.clang-format`
+- [x] GitHub Actions CI (Windows + Linux) with vcpkg binary caching
+- [x] Eigen 5 + Sophus + Ceres compile-and-run smoke test (fallback: Eigen 3.4.x override)
+- [x] gtest and Google Benchmark wiring
 
 ### Phase 1
 - [x] EuRoC loader
@@ -681,8 +681,8 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 - [x] Eval scripts (evo + cam0 → body frame via `T_BS`)
 
 ### Phase 2
-- [ ] ORB extractor gtests (rotation invariance etc.)
-- [ ] ORB extractor benchmark
+- [x] ORB extractor gtests (rotation invariance etc.)
+- [x] ORB extractor benchmark
 
 ### Phase 3
 - [ ] Depth overlay debug dump
