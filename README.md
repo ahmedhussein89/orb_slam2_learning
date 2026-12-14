@@ -23,15 +23,18 @@ On Windows run these from an **x64 Native Tools / Developer PowerShell for VS** 
 | `msvc-asan` | Windows | AddressSanitizer (MSVC supports only ASan) |
 | `linux-asan` | Linux | AddressSanitizer + UBSan |
 | `linux-tsan` | Linux | ThreadSanitizer |
+| `gcc-coverage`, `clang-coverage` | Linux | Code coverage (see below) |
 
 All presets turn on warnings-as-errors, tests and benchmarks. Put local overrides in `CMakeUserPresets.json` (git-ignored).
 
 Optional vcpkg features: `viewer`, `profiling` (pass them with `-DVCPKG_MANIFEST_FEATURES=tests;benchmarks;viewer`).
 
+Code coverage (Linux): `tools/coverage.sh gcc` or `tools/coverage.sh clang` configures, builds and runs the tests with the coverage preset, then writes the report to `build/<preset>/coverage/`. GCC needs `gcovr`; Clang needs `llvm-profdata` and `llvm-cov`.
+
 ## Layout
 
 ```
-cmake/        warning and sanitizer modules
+cmake/        warning, sanitizer and coverage modules
 src/          library modules (core, features, bow, map, optim, ...)
 tests/        gtest unit tests (includes the Eigen + Sophus + Ceres smoke test)
 benchmarks/   Google Benchmark micro-benchmarks

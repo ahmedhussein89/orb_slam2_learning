@@ -30,4 +30,9 @@ target_link_libraries(orb_slam2_tests PRIVATE
 )
 
 # PRE_TEST: discover test names when ctest runs, not at build time (the exe may not be runnable mid-build).
-gtest_discover_tests(orb_slam2_tests DISCOVERY_MODE PRE_TEST)
+# Clang coverage: ORB_COVERAGE_TEST_ENV (cmake/Coverage.cmake) tells where each test process writes its profile.
+set(orbTestProperties "")
+if(ORB_COVERAGE_TEST_ENV)
+  set(orbTestProperties PROPERTIES ENVIRONMENT "${ORB_COVERAGE_TEST_ENV}")
+endif()
+gtest_discover_tests(orb_slam2_tests DISCOVERY_MODE PRE_TEST ${orbTestProperties})

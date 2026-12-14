@@ -157,6 +157,18 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "ORB_SANITIZE": "thread"
       }
+    },
+    {
+      "name": "gcc-coverage",
+      "displayName": "GCC Debug + gcov coverage (Linux only)",
+      "inherits": "gcc-debug",
+      "cacheVariables": { "ORB_ENABLE_COVERAGE": "ON" }
+    },
+    {
+      "name": "clang-coverage",
+      "displayName": "Clang Debug + source-based coverage (Linux only)",
+      "inherits": "clang-debug",
+      "cacheVariables": { "ORB_ENABLE_COVERAGE": "ON" }
     }
   ],
   "buildPresets": [
@@ -172,7 +184,9 @@
     { "name": "linux-asan", "configurePreset": "linux-asan" },
     { "name": "linux-tsan", "configurePreset": "linux-tsan" },
     { "name": "clang-asan", "configurePreset": "clang-asan" },
-    { "name": "clang-tsan", "configurePreset": "clang-tsan" }
+    { "name": "clang-tsan", "configurePreset": "clang-tsan" },
+    { "name": "gcc-coverage", "configurePreset": "gcc-coverage" },
+    { "name": "clang-coverage", "configurePreset": "clang-coverage" }
   ],
   "testPresets": [
     {
@@ -193,7 +207,9 @@
     { "name": "linux-asan", "inherits": "base", "configurePreset": "linux-asan" },
     { "name": "linux-tsan", "inherits": "base", "configurePreset": "linux-tsan" },
     { "name": "clang-asan", "inherits": "base", "configurePreset": "clang-asan" },
-    { "name": "clang-tsan", "inherits": "base", "configurePreset": "clang-tsan" }
+    { "name": "clang-tsan", "inherits": "base", "configurePreset": "clang-tsan" },
+    { "name": "gcc-coverage", "inherits": "base", "configurePreset": "gcc-coverage" },
+    { "name": "clang-coverage", "inherits": "base", "configurePreset": "clang-coverage" }
   ],
   "workflowPresets": [
     {
@@ -239,6 +255,24 @@
         { "type": "configure", "name": "clang-tsan" },
         { "type": "build", "name": "clang-tsan" },
         { "type": "test", "name": "clang-tsan" }
+      ]
+    },
+    {
+      "name": "gcc-coverage",
+      "displayName": "GCC Debug + gcov coverage: configure, build, test",
+      "steps": [
+        { "type": "configure", "name": "gcc-coverage" },
+        { "type": "build", "name": "gcc-coverage" },
+        { "type": "test", "name": "gcc-coverage" }
+      ]
+    },
+    {
+      "name": "clang-coverage",
+      "displayName": "Clang Debug + source coverage: configure, build, test",
+      "steps": [
+        { "type": "configure", "name": "clang-coverage" },
+        { "type": "build", "name": "clang-coverage" },
+        { "type": "test", "name": "clang-coverage" }
       ]
     }
   ]

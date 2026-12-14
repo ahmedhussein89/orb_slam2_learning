@@ -16,6 +16,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(Sanitizers)        # ORB_SANITIZE: before any target and dependency, so they are instrumented too
+include(Coverage)          # ORB_ENABLE_COVERAGE: same placement as Sanitizers
 include(CompilerWarnings)  # orb_slam2::warnings: link PRIVATE to your targets
 include(CopyCompileCommands)  # copies build/<preset>/compile_commands.json to the source root (ORB_COPY_COMPILE_COMMANDS)
 
