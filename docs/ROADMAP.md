@@ -428,20 +428,20 @@ ORB = Oriented FAST + Rotated BRIEF. FAST = a fast corner detector. BRIEF = a bi
 
 **Tasks**
 
-- [ ] **[YOU]** 64 × 48 grid assignment of keypoints.
-- [ ] **[YOU]** `ComputeStereoMatches`:
-  - [ ] Row band search (keypoints in the right image near the same row, respecting pyramid level).
-  - [ ] Best descriptor match (Hamming distance).
-  - [ ] 11 × 11 SAD window refinement (SAD = sum of absolute differences).
-  - [ ] Parabola fit for sub-pixel disparity.
-  - [ ] Outlier rejection based on the median matching distance.
-- [ ] **[AGENT]** Debug image dump: depth overlay on the left image.
-- [ ] **[AGENT]** gtest for the grid and for depth from known disparity.
+- [x] **[YOU]** 64 × 48 grid assignment of keypoints.
+- [x] **[YOU]** `ComputeStereoMatches`:
+  - [x] Row band search (keypoints in the right image near the same row, respecting pyramid level).
+  - [x] Best descriptor match (Hamming distance).
+  - [x] 11 × 11 SAD window refinement (SAD = sum of absolute differences).
+  - [x] Parabola fit for sub-pixel disparity.
+  - [x] Outlier rejection based on the median matching distance.
+- [x] **[AGENT]** Debug image dump: depth overlay on the left image.
+- [x] **[AGENT]** gtest for the grid and for depth from known disparity.
 
 **Exit criteria**
 
-- [ ] Depth overlay looks right.
-- [ ] Stable stereo match ratio across frames.
+- [ ] Depth overlay looks right. (synthetic only; real-data check pending)
+- [ ] Stable stereo match ratio across frames. (synthetic only; real-data check pending)
 
 ---
 
@@ -661,6 +661,18 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
   - It needs small patches to build with OpenCV 4. **VERIFY** the exact patches.
 - **Cross-check** against ORB-SLAM3 and stella_vslam source when behavior is unclear.
 
+### Deviations from original ORB-SLAM2
+
+Known, deliberate differences (so that a diff against the original oracle is not a surprise):
+
+- **Stereo median test** keeps a match if `SAD <= 1.5 * 1.4 * median`; the original keeps it only if `SAD < ...`. The difference matters at median 0 (perfect-match images), where the original would drop every match.
+- **Disparity == maxDisparity** is accepted (range check is inclusive on both ends).
+- **Row lookup** of the left keypoint uses `lround(v)`; the original truncates the float to an int.
+- **Keypoint grid** cell = `floor((x - minX) * cellsPerPixel)`; the original uses `round`, which puts a keypoint in the next cell from the half-cell mark on.
+- **`featuresInArea` order**: cells are visited row-major (the original is column-major), so the result order differs. The set of results is the same.
+- **SAD window bounds check** covers the whole shifted window on both sides of the search range; the original checks less carefully and can read outside the level image.
+- **Keypoints are AoS `cv::KeyPoint`** (the architecture document prefers SoA). Revisit if profiling asks for it.
+
 ---
 
 ## 9. Agent task list (consolidated)
@@ -685,8 +697,8 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 - [x] ORB extractor benchmark
 
 ### Phase 3
-- [ ] Depth overlay debug dump
-- [ ] Grid and depth gtests
+- [x] Depth overlay debug dump (`writeDepthOverlay`, `stereo_euroc --dump-depth <dir>`)
+- [x] Grid and depth gtests
 
 ### Phase 4
 - [ ] Pose optimizer synthetic gtests
