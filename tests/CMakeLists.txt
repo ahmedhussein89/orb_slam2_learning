@@ -50,7 +50,8 @@ gtest_discover_tests(orb_slam2_tests DISCOVERY_MODE PRE_TEST ${orbTestProperties
 if(TARGET glviz::glviz)
   find_package(glfw3 CONFIG REQUIRED)
   find_package(glbinding CONFIG REQUIRED)
-  target_sources(orb_slam2_tests PRIVATE glviz_window_test.cpp glviz_texture_test.cpp glviz_image_widget_test.cpp)
+  target_sources(orb_slam2_tests PRIVATE glviz_window_test.cpp glviz_texture_test.cpp glviz_image_widget_test.cpp
+                  glviz_scene_view_test.cpp)
   target_link_libraries(orb_slam2_tests PRIVATE glviz::glviz glbinding::glbinding glfw)
   target_compile_definitions(orb_slam2_tests PRIVATE GLFW_INCLUDE_NONE)  # glbinding declares the GL API
 endif()
