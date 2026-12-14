@@ -55,4 +55,15 @@ inline cv::Mat shiftedRight(const cv::Mat& left, double disparity) {
   return right;
 }
 
+/// The window [xOffset, xOffset + cols) of a wider image: dst(x, y) = wide(x + xOffset, y), bilinear for a fractional
+/// offset. Models a camera that moved sideways by xOffset pixels over a fronto-parallel textured plane (the scene
+/// content shifts by -xOffset px in the image). `wide` must be wider than `cols + xOffset` (no border is read).
+inline cv::Mat sidewaysView(const cv::Mat& wide, int cols, double xOffset) {
+  cv::Mat view;
+  const cv::Matx23d shift(1.0, 0.0, xOffset, 0.0, 1.0, 0.0);
+  cv::warpAffine(wide, view, shift, cv::Size(cols, wide.rows), cv::INTER_LINEAR | cv::WARP_INVERSE_MAP,
+                 cv::BORDER_REPLICATE);
+  return view;
+}
+
 }  // namespace orbtest

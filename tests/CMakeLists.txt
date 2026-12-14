@@ -8,6 +8,7 @@ add_executable(orb_slam2_tests
   image_pyramid_test.cpp
   orientation_test.cpp
   pose_optimizer_test.cpp
+  projection_matching_test.cpp
   quadtree_test.cpp
   rbrief_test.cpp
   core_test.cpp

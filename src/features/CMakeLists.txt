@@ -4,8 +4,10 @@ add_library(orb_slam2_features STATIC
   brief_pattern.cpp
   fast_grid.cpp
   image_pyramid.cpp
+  keypoint_grid.cpp
   orb_extractor.cpp
   orientation.cpp
+  projection_matching.cpp
   quadtree.cpp
   rbrief.cpp
   stereo_matching.cpp

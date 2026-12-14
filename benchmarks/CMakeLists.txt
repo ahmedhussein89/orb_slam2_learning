@@ -1,5 +1,6 @@
 add_executable(orb_slam2_benchmarks
   extractor_benchmark.cpp
+  matcher_benchmark.cpp
   pose_optimizer_benchmark.cpp
   smoke_benchmark.cpp
 )
