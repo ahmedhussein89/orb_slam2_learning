@@ -177,3 +177,25 @@ TEST(OrbExtractor, DescriptorsAreRotationInvariantFor90DegreeTurn) {
   EXPECT_LE(distances[distances.size() / 2], 4) << "median Hamming distance of " << distances.size() << " matches";
   EXPECT_LE(distances[distances.size() * 9 / 10], 16) << "90th percentile";
 }
+
+TEST(OrbExtractor, PyramidOverloadGivesTheSameFeatures) {
+  const orb::OrbExtractor extractor;
+  const cv::Mat image = euRocLikeImage();
+
+  std::vector<cv::KeyPoint> direct;
+  cv::Mat directDescriptors;
+  extractor.extract(image, direct, directDescriptors);
+
+  const std::vector<cv::Mat> pyramid = extractor.buildPyramid(image);
+  ASSERT_EQ(pyramid.size(), 8U);
+  std::vector<cv::KeyPoint> viaPyramid;
+  cv::Mat pyramidDescriptors;
+  extractor.extract(pyramid, viaPyramid, pyramidDescriptors);
+
+  ASSERT_EQ(direct.size(), viaPyramid.size());
+  for (std::size_t i = 0; i < direct.size(); ++i) {
+    EXPECT_EQ(direct[i].pt, viaPyramid[i].pt);
+    EXPECT_EQ(direct[i].octave, viaPyramid[i].octave);
+  }
+  EXPECT_EQ(cv::norm(directDescriptors, pyramidDescriptors, cv::NORM_HAMMING), 0.0);
+}

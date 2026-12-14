@@ -11,6 +11,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <utility>
 
 namespace orb {
 namespace {
@@ -34,7 +35,7 @@ std::vector<int> splitFeaturesOverLevels(int nFeatures, double scaleFactor, int 
     assigned += perLevel[static_cast<std::size_t>(level)];
     share *= ratio;
   }
-  perLevel.back() = std::max(nFeatures - assigned, 0);
+  perLevel[static_cast<std::size_t>(nLevels - 1)] = std::max(nFeatures - assigned, 0);
   return perLevel;
 }
 
@@ -52,11 +53,20 @@ OrbExtractor::OrbExtractor(const OrbExtractorParams& params) : settings(params) 
   levelBudgets = splitFeaturesOverLevels(settings.nFeatures, settings.scaleFactor, settings.nLevels);
 }
 
+std::vector<cv::Mat> OrbExtractor::buildPyramid(const cv::Mat& gray) const {
+  return buildImagePyramid(gray, settings.scaleFactor, settings.nLevels);
+}
+
 void OrbExtractor::extract(const cv::Mat& gray, std::vector<cv::KeyPoint>& keypoints, cv::Mat& descriptors) const {
   assert(!gray.empty() && gray.type() == CV_8UC1);
+  extract(buildPyramid(gray), keypoints, descriptors);
+}
+
+void OrbExtractor::extract(const std::vector<cv::Mat>& pyramid, std::vector<cv::KeyPoint>& keypoints,
+                           cv::Mat& descriptors) const {
+  assert(std::cmp_equal(pyramid.size(), settings.nLevels));
 
   keypoints.clear();
-  const std::vector<cv::Mat> pyramid = buildImagePyramid(gray, settings.scaleFactor, settings.nLevels);
 
   FastGridParams fastParams;
   fastParams.cellSize = settings.cellSize;

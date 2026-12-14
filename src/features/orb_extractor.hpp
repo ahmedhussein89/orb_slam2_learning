@@ -38,6 +38,14 @@ class OrbExtractor final {
   /// Keypoints are ordered by level, finest first.
   void extract(const cv::Mat& gray, std::vector<cv::KeyPoint>& keypoints, cv::Mat& descriptors) const;
 
+  /// Builds the image pyramid with this extractor's scale factor and level count. Level 0 shares the pixels of `gray`.
+  /// The pyramid is sharp (not blurred): stereo matching reads its SAD windows from it.
+  [[nodiscard]] std::vector<cv::Mat> buildPyramid(const cv::Mat& gray) const;
+
+  /// Same as the overload above, but on a pyramid that the caller built with buildPyramid(). Use it when the pyramid is
+  /// needed afterwards too (stereo matching), so that it is built only once. The pyramid must have `nLevels` levels.
+  void extract(const std::vector<cv::Mat>& pyramid, std::vector<cv::KeyPoint>& keypoints, cv::Mat& descriptors) const;
+
   [[nodiscard]] const OrbExtractorParams& params() const { return settings; }
 
   /// scaleFactor^level for each level.
