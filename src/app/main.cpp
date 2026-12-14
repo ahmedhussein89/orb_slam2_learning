@@ -1,6 +1,9 @@
 #include "core/config.hpp"
+#include "features/orb_extractor.hpp"
+#include "io/depth_overlay.hpp"
 #include "io/euroc_loader.hpp"
 #include "io/stereo_rectifier.hpp"
+#include "map/frame.hpp"
 
 #include <CLI/CLI.hpp>
 #ifdef ORB_HAVE_VIEWER
@@ -33,7 +36,8 @@ struct Options final {
   std::filesystem::path settingsPath;
   std::filesystem::path sequenceDir;
   std::filesystem::path outputDir;
-  std::size_t maxFrames = 0;  ///< 0 = all frames.
+  std::filesystem::path depthDir;  ///< Empty = no depth overlay dump.
+  std::size_t maxFrames = 0;       ///< 0 = all frames.
   std::size_t saveEvery = 50;
   int lineStep = 20;
   bool verbose = false;
@@ -52,8 +56,11 @@ struct Options final {
       ->required()
       ->check(CLI::ExistingDirectory);
   app.add_option("-o,--output", o.outputDir, "Save side-by-side rectified pairs with row lines into this directory");
+  app.add_option("--dump-depth", o.depthDir,
+                 "Extract ORB features, match stereo and save a depth overlay of every --save-every-th pair here");
   app.add_option("--max-frames", o.maxFrames, "Stop after this many frames (0 = all)");
-  app.add_option("--save-every", o.saveEvery, "Save every N-th pair to --output")->check(CLI::PositiveNumber);
+  app.add_option("--save-every", o.saveEvery, "Save every N-th pair to --output and --dump-depth")
+      ->check(CLI::PositiveNumber);
   app.add_option("--line-step", o.lineStep, "Row spacing of the check lines [px]")->check(CLI::PositiveNumber);
   app.add_flag("--show", o.show, "Show raw vs rectified pairs in a window (Space: next, P: play, Esc: quit)");
   app.add_flag("-v,--verbose", o.verbose, "Per-frame debug logging");
@@ -106,6 +113,28 @@ struct Options final {
     return std::unexpected(std::format("cannot write {}", file.string()));
   }
   return file;
+}
+
+/// Builds the frame of a rectified pair (features + stereo depth) and writes the depth overlay as
+/// `<depthDir>/<timestamp_ns>.png`. Logs the keypoint and stereo match counts.
+[[nodiscard]] std::expected<void, std::string> dumpDepthOverlay(const std::filesystem::path& depthDir,
+                                                                std::int64_t timestampNs, const orb::StereoImages& pair,
+                                                                const orb::StereoCamera& camera,
+                                                                const orb::OrbExtractor& extractor,
+                                                                const orb::FrameParams& frameParams) {
+  const orb::Frame frame = orb::buildFrame(pair.left, pair.right, timestampNs, camera, extractor, frameParams);
+  const auto nMatched = static_cast<std::size_t>(std::ranges::count_if(frame.depth, [](float d) { return d > 0.0F; }));
+  spdlog::info("t={} keypoints L/R {}/{}, stereo matches {} ({:.0f} %)", timestampNs, frame.keypoints.size(),
+               frame.keypointsRight.size(), nMatched,
+               frame.keypoints.empty()
+                   ? 0.0
+                   : 100.0 * static_cast<double>(nMatched) / static_cast<double>(frame.keypoints.size()));
+
+  const auto file = depthDir / (std::to_string(timestampNs) + ".png");
+  if (const auto written = orb::writeDepthOverlay(file, pair.left, frame.keypoints, frame.depth); !written) {
+    return std::unexpected(written.error().message);
+  }
+  return {};
 }
 
 #ifdef ORB_HAVE_VIEWER
@@ -232,6 +261,24 @@ struct Viewer final {
     return EXIT_FAILURE;
   }
 
+  if (!opts.depthDir.empty()) {
+    std::error_code errorCode;
+    std::filesystem::create_directories(opts.depthDir, errorCode);
+    if (errorCode) {
+      spdlog::error("cannot create depth directory {}: {}", opts.depthDir.string(), errorCode.message());
+      return EXIT_FAILURE;
+    }
+  }
+  const orb::StereoCamera stereoCamera{
+      .fx = cfg.camera.fx, .fy = cfg.camera.fy, .cx = cfg.camera.cx, .cy = cfg.camera.cy, .bf = cfg.camera.bf};
+  // `ThDepth` in the settings file is a factor of the baseline (35 in EuRoC.yaml), like FrameParams::thDepthFactor.
+  const orb::FrameParams frameParams{.thDepthFactor = cfg.th_depth};
+  const orb::OrbExtractor extractor({.nFeatures = cfg.orb.n_features,
+                                     .scaleFactor = cfg.orb.scale_factor,
+                                     .nLevels = cfg.orb.n_levels,
+                                     .iniThFast = cfg.orb.ini_th_fast,
+                                     .minThFast = cfg.orb.min_th_fast});
+
   const std::size_t nFrames = opts.maxFrames == 0 ? pairs->size() : std::min(opts.maxFrames, pairs->size());
 
 #ifdef ORB_HAVE_VIEWER
@@ -284,6 +331,15 @@ struct Viewer final {
         return EXIT_FAILURE;
       }
       spdlog::debug("saved {}", saved->string());
+    }
+
+    if (!opts.depthDir.empty() && i % opts.saveEvery == 0) {
+      if (const auto dumped =
+              dumpDepthOverlay(opts.depthDir, paths.timestamp_ns, *rectified, stereoCamera, extractor, frameParams);
+          !dumped) {
+        spdlog::error("{}", dumped.error());
+        return EXIT_FAILURE;
+      }
     }
 
 #ifdef ORB_HAVE_VIEWER
