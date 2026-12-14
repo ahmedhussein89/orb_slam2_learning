@@ -72,7 +72,7 @@ ctest --preset msvc-debug
 - MSVC ASan: `cmake/Sanitizers.cmake` defines `_DISABLE_{STRING,VECTOR,OPTIONAL}_ANNOTATION`, because vcpkg libs are not ASan-built and the linker would reject the mismatch (LNK2038).
 - Writing `Eigen::Map<...>(ptr) = expr;` where `ptr` is a parameter name parses as a redeclaration (C2082). Name the map first.
 - Google Benchmark port in this registry is 1.9.5, not 1.10.0 as the roadmap says.
-- vcpkg rebuilds the glviz port only when files in `ports/glviz/` change, not when glviz sources change: after editing glviz, bump `port-version` in `ports/glviz/vcpkg.json`.
+- vcpkg rebuilds the glviz port only when files in `ports/glviz/` change, not when glviz sources change: after editing glviz, commit (and push) in `thirdparty/glviz`, run `tools/update_glviz_ref.sh` (rewrites `GLVIZ_REF` in `ports/glviz/portfile.cmake`), then commit the submodule pointer and the portfile together. The portfile change triggers the rebuild, so no `port-version` bump is needed; `cmake/GlvizPortCheck.cmake` fails configure on a mismatch.
 - glfw3 (feature `viewer`) on Linux needs `libxinerama-dev libxcursor-dev xorg-dev libglu1-mesa-dev pkg-config` from apt. CI does not install them, so the viewer is off in the checked-in presets; enable it in `CMakeUserPresets.json` (e.g. `gcc-debug-viewer`).
 - glviz requests a GL 3.1 context (GLSL `#version 140`) and uses only the `gl31` glbinding namespace (glbinding has no `gl31core`: profiles start at 3.2). GL 3.1 has no texture swizzle: textures are converted to RGBA8 on the CPU.
 - TSan is Linux-only. MSVC supports only ASan (`msvc-asan`, with `cl`). ASan with clang-cl is not wired and fails at configure.

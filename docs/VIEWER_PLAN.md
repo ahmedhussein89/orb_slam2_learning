@@ -217,7 +217,7 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Model and effort: haiku, medium.
   - Dependencies: Q6.
 
-- [ ] **Q9. Naming convention decision** `[FIX]` · owner: AGENT (after user OK)
+- [x] **Q9. Naming convention decision** `[FIX]` · owner: AGENT (after user OK)
   - Files: glviz public API and its consumers.
   - What and why: the glviz API is snake_case (`begin_frame`, `row_line_step`, `to_rgba`, `gl_version`). The project uses camelBack. A rename is cheap now. It needs the user's OK first (see Decisions).
   - Model and effort: haiku, low.
