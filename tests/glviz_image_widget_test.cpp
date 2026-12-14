@@ -1,4 +1,6 @@
 // Fit math is pure. The frame smoke test needs a display (xvfb-run) and skips without one.
+#include "glviz_test_util.hpp"
+
 #include <glviz/image_widget.hpp>
 #include <glviz/texture.hpp>
 #include <glviz/window.hpp>
@@ -78,7 +80,7 @@ TEST(GlvizImageWidget, OneFrameSmoke) {
   options.height = 128;
   options.iniFile = "";
   auto window = glviz::Window::create(options);
-  if (!window) GTEST_SKIP() << "no display: " << window.error().message;
+  GLVIZ_REQUIRE_WINDOW(window);
 
   const std::vector<std::uint8_t> pixels(8 * 4, 128);
   glviz::Texture texture;

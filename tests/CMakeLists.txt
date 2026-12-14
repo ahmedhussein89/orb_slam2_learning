@@ -43,20 +43,13 @@ if(ORB_COVERAGE_TEST_ENV)
 endif()
 gtest_discover_tests(orb_slam2_tests DISCOVERY_MODE PRE_TEST ${orbTestProperties})
 
-# glviz tests exist only when the viewer is on (ORB_BUILD_VIEWER). They need a display; they skip without one.
+# glviz tests exist only when the viewer is on (ORB_BUILD_VIEWER). Window tests need a display: they skip without one,
+# unless GLVIZ_REQUIRE_DISPLAY is set (CI). They include glbinding and GLFW headers, so link those directly.
+# glviz_texture_test: pure conversion and stride checks. glviz_image_widget_test: fit math and a one-frame smoke test.
 if(TARGET glviz::glviz)
-  target_sources(orb_slam2_tests PRIVATE glviz_window_test.cpp)
-  target_link_libraries(orb_slam2_tests PRIVATE glviz::glviz)
-endif()
-
-# Texture conversion and stride checks: pure functions, no GL context needed.
-if(TARGET glviz::glviz)
-  target_sources(orb_slam2_tests PRIVATE glviz_texture_test.cpp)
-  target_link_libraries(orb_slam2_tests PRIVATE glviz::glviz)
-endif()
-
-# Image fit math (pure) and a one-frame smoke test (needs a display, skips without one).
-if(TARGET glviz::glviz)
-  target_sources(orb_slam2_tests PRIVATE glviz_image_widget_test.cpp)
-  target_link_libraries(orb_slam2_tests PRIVATE glviz::glviz)
+  find_package(glfw3 CONFIG REQUIRED)
+  find_package(glbinding CONFIG REQUIRED)
+  target_sources(orb_slam2_tests PRIVATE glviz_window_test.cpp glviz_texture_test.cpp glviz_image_widget_test.cpp)
+  target_link_libraries(orb_slam2_tests PRIVATE glviz::glviz glbinding::glbinding glfw)
+  target_compile_definitions(orb_slam2_tests PRIVATE GLFW_INCLUDE_NONE)  # glbinding declares the GL API
 endif()

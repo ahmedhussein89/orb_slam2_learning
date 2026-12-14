@@ -5,6 +5,9 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_portDir}/port
                                                               "${_glvizDir}/vcpkg.json" "${_glvizDir}/CMakeLists.txt")
 
 # 1. GLVIZ_REF == submodule HEAD.
+if(NOT EXISTS "${_glvizDir}/.git")
+  message(FATAL_ERROR "thirdparty/glviz is not initialized. Run: git submodule update --init thirdparty/glviz")
+endif()
 find_package(Git REQUIRED)
 execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_glvizDir}" rev-parse HEAD
                 OUTPUT_VARIABLE _glvizHead OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_QUIET)
@@ -42,6 +45,9 @@ foreach(_which IN ITEMS port glviz)
   string(JSON _n LENGTH "${_${_which}Json}" dependencies)
   math(EXPR _last "${_n} - 1")
   foreach(_i RANGE ${_last})
+    if(_n EQUAL 0)
+      break()  # RANGE 0 -1 would still visit 0
+    endif()
     string(JSON _d GET "${_${_which}Json}" dependencies ${_i})
     string(JSON _t TYPE "${_${_which}Json}" dependencies ${_i})
     if(_t STREQUAL "OBJECT")
