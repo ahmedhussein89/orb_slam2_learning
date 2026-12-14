@@ -81,3 +81,57 @@ jobs:
 
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
+
+  # Viewer build (glviz submodule). Existing jobs above stay viewer-off, which covers
+  # "build with viewer disabled still passes CI".
+  viewer:
+    name: gcc-release-viewer
+    runs-on: ubuntu-24.04
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-binary-cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install Linux toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-14 g++-14 pkg-config
+          sudo apt-get install -y autoconf automake libtool
+          # glfw3 / OpenGL build deps, and a virtual display for the window tests.
+          sudo apt-get install -y libxinerama-dev libxcursor-dev xorg-dev libglu1-mesa-dev xvfb
+
+      - name: Install vcpkg at the pinned baseline
+        shell: bash
+        run: |
+          sha=$(grep -o '"builtin-baseline": *"[0-9a-f]*"' vcpkg.json | grep -o '[0-9a-f]\{40\}')
+          mkdir "$RUNNER_TEMP/vcpkg" && cd "$RUNNER_TEMP/vcpkg"
+          git init -q
+          git fetch -q --depth 1 https://github.com/microsoft/vcpkg "$sha"
+          git checkout -q FETCH_HEAD
+          ./bootstrap-vcpkg.sh -disableMetrics
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-ubuntu-24.04-gcc-release-viewer-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-ubuntu-24.04-gcc-release-viewer-
+
+      - name: Check GLVIZ_REF matches the submodule
+        run: |
+          tools/update_glviz_ref.sh
+          git diff --exit-code ports/glviz
+
+      - name: Configure
+        run: cmake --preset gcc-release-viewer
+
+      - name: Build
+        run: cmake --build --preset gcc-release-viewer
+
+      - name: Test
+        run: xvfb-run -a ctest --preset gcc-release-viewer

@@ -111,6 +111,15 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
+      "name": "gcc-release-viewer",
+      "displayName": "GCC Release + glviz viewer",
+      "inherits": "gcc-release",
+      "cacheVariables": {
+        "ORB_BUILD_VIEWER": "ON",
+        "VCPKG_MANIFEST_FEATURES": "tests;benchmarks;viewer"
+      }
+    },
+    {
       "name": "clang-debug",
       "displayName": "Clang Debug",
       "inherits": "clang-base",
@@ -179,6 +188,7 @@
     { "name": "clang-cl-release", "configurePreset": "clang-cl-release" },
     { "name": "gcc-debug", "configurePreset": "gcc-debug" },
     { "name": "gcc-release", "configurePreset": "gcc-release" },
+    { "name": "gcc-release-viewer", "configurePreset": "gcc-release-viewer" },
     { "name": "clang-debug", "configurePreset": "clang-debug" },
     { "name": "clang-release", "configurePreset": "clang-release" },
     { "name": "linux-asan", "configurePreset": "linux-asan" },
@@ -202,6 +212,7 @@
     { "name": "clang-cl-release", "inherits": "base", "configurePreset": "clang-cl-release" },
     { "name": "gcc-debug", "inherits": "base", "configurePreset": "gcc-debug" },
     { "name": "gcc-release", "inherits": "base", "configurePreset": "gcc-release" },
+    { "name": "gcc-release-viewer", "inherits": "base", "configurePreset": "gcc-release-viewer" },
     { "name": "clang-debug", "inherits": "base", "configurePreset": "clang-debug" },
     { "name": "clang-release", "inherits": "base", "configurePreset": "clang-release" },
     { "name": "linux-asan", "inherits": "base", "configurePreset": "linux-asan" },
