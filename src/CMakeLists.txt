@@ -4,4 +4,5 @@
 add_subdirectory(core)
 add_subdirectory(features)
 add_subdirectory(io)
+add_subdirectory(map)
 add_subdirectory(app)
