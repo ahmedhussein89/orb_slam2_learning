@@ -24,6 +24,12 @@ option(ORB_BUILD_TESTS "Build the gtest unit tests (vcpkg feature: tests)" OFF)
 option(ORB_BUILD_BENCHMARKS "Build the Google Benchmark micro-benchmarks (vcpkg feature: benchmarks)" OFF)
 option(ORB_BUILD_VIEWER "Use glviz (overlay port ports/glviz) for stereo_euroc --show (vcpkg feature: viewer)" OFF)
 
+if(ORB_BUILD_VIEWER AND NOT "viewer" IN_LIST VCPKG_MANIFEST_FEATURES)
+  message(FATAL_ERROR "ORB_BUILD_VIEWER=ON needs the vcpkg feature 'viewer': add it to VCPKG_MANIFEST_FEATURES "
+                      "(now: '${VCPKG_MANIFEST_FEATURES}'), e.g. via a *-viewer preset in CMakeUserPresets.json, "
+                      "or set ORB_BUILD_VIEWER=OFF.")
+endif()
+
 find_package(OpenCV CONFIG REQUIRED COMPONENTS core imgproc features2d calib3d imgcodecs)
 find_package(Eigen3 CONFIG REQUIRED)
 find_package(Sophus CONFIG REQUIRED)

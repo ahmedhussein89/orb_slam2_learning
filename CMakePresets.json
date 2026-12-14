@@ -13,6 +13,7 @@
         "ORB_WARNINGS_AS_ERROR": "ON",
         "ORB_BUILD_TESTS": "ON",
         "ORB_BUILD_BENCHMARKS": "ON",
+        "ORB_BUILD_VIEWER": "OFF",
         "VCPKG_MANIFEST_FEATURES": "tests;benchmarks"
       }
     },
