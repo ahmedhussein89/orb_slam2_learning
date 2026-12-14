@@ -8,12 +8,6 @@
 #include "tracking/tracker.hpp"
 
 #include <CLI/CLI.hpp>
-#ifdef ORB_HAVE_VIEWER
-#include <glviz/image_widget.hpp>
-#include <glviz/texture.hpp>
-#include <glviz/window.hpp>
-#include <imgui.h>
-#endif
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -27,12 +21,135 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
+
+/// The --show window. Without the glviz viewer this is a stub that fails to open, so `run` has no #ifdef.
+#ifdef ORB_HAVE_VIEWER
+#include "viewer/viewer.hpp"
+
+namespace {
+
+class ShowWindow final {
+ public:
+  static constexpr bool kAvailable = true;
+
+  [[nodiscard]] static std::expected<ShowWindow, std::string> open(const std::string& layoutPath, int lineStep) {
+    auto viewer = orb::viewer::Viewer::create(layoutPath, lineStep);
+    if (!viewer) {
+      return std::unexpected(viewer.error());
+    }
+    return ShowWindow(std::move(*viewer));
+  }
+
+  [[nodiscard]] std::string glVersion() const { return viewer_->glVersion(); }
+
+  /// Shows the raw and the rectified pair. Returns false when the user quits.
+  [[nodiscard]] bool show(const orb::StereoImages& raw, const orb::StereoImages& rectified, std::size_t index,
+                          std::size_t count, std::int64_t timestampNs) {
+    return viewer_->show(sideBySide(before_, raw), sideBySide(after_, rectified), index, count, timestampNs,
+                         overlay_ ? &*overlay_ : nullptr);
+  }
+
+  /// Converts the tracker output of this frame to the plain overlay of the viewer (the only place that knows both).
+  void setTracking(const orb::Frame& frame, const orb::TrackingResult& result, const orb::VoMap& map,
+                   cv::Size imageSize, double buildMs, double trackMs, std::size_t nLost) {
+    if (!overlay_) overlay_.emplace();
+    orb::viewer::TrackingOverlay& o = *overlay_;
+    o.keypoints.clear();
+    o.keypoints.reserve(frame.keypoints.size());
+    for (std::size_t k = 0; k < frame.keypoints.size(); ++k) {
+      o.keypoints.push_back({.u = frame.keypoints[k].pt.x,
+                             .v = frame.keypoints[k].pt.y,
+                             .uRight = frame.uRight[k],
+                             .depth = frame.depth[k]});
+    }
+    o.mapPoints.clear();
+    if (result.state == orb::TrackingState::ok) {  // `tcw` is stale otherwise
+      const orb::StereoCamera& cam = frame.camera;
+      for (const Eigen::Vector3d& pointW : map.positions) {
+        const Eigen::Vector3d pc = result.tcw * pointW;
+        if (const auto p = orb::viewer::projectToImage(pc.x(), pc.y(), pc.z(), cam.fx, cam.fy, cam.cx, cam.cy,
+                                                       imageSize.width, imageSize.height)) {
+          o.mapPoints.push_back(*p);
+        }
+      }
+    }
+    o.thDepth = static_cast<float>(frame.thDepth);
+    o.stats = {.state = stateName(result.state),
+               .keypointsLeft = static_cast<int>(frame.keypoints.size()),
+               .keypointsRight = static_cast<int>(frame.keypointsRight.size()),
+               .stereoMatches = static_cast<int>(std::ranges::count_if(frame.depth, [](float d) { return d > 0.0F; })),
+               .numMatches = result.numMatches,
+               .numInliers = result.numInliers,
+               .buildMs = buildMs,
+               .trackMs = trackMs,
+               .lostCount = static_cast<int>(nLost)};
+    if (result.state == orb::TrackingState::ok) {  // the same T_wc as the --track trajectory
+      const Eigen::Vector3d position = result.tcw.inverse().translation();
+      o.trajectory.push_back({.x = position.x(), .z = position.z()});
+    }
+  }
+
+ private:
+  static const char* stateName(orb::TrackingState state) {
+    switch (state) {
+      case orb::TrackingState::notInitialized:
+        return "not initialized";
+      case orb::TrackingState::ok:
+        return "ok";
+      case orb::TrackingState::lost:
+        return "lost";
+    }
+    return "unknown";
+  }
+
+  explicit ShowWindow(std::unique_ptr<orb::viewer::Viewer> viewer) : viewer_(std::move(viewer)) {}
+
+  /// Left | right side by side, without lines (the viewer draws them as an overlay). `pair` keeps the pixels alive.
+  static glviz::ImageView sideBySide(cv::Mat& pair, const orb::StereoImages& images) {
+    cv::hconcat(images.left, images.right, pair);
+    return {.data = pair.data,
+            .width = pair.cols,
+            .height = pair.rows,
+            .stride = pair.step,
+            .format = pair.channels() == 3 ? glviz::PixelFormat::kBgr8 : glviz::PixelFormat::kGray8};
+  }
+
+  std::unique_ptr<orb::viewer::Viewer> viewer_;
+  cv::Mat before_;
+  cv::Mat after_;
+  std::optional<orb::viewer::TrackingOverlay> overlay_;  ///< Set once --track feeds `setTracking`.
+};
+
+}  // namespace
+#else
+namespace {
+
+class ShowWindow final {
+ public:
+  static constexpr bool kAvailable = false;
+
+  [[nodiscard]] static std::expected<ShowWindow, std::string> open(const std::string&, int) {
+    return std::unexpected(
+        "--show needs the glviz viewer: configure with ORB_BUILD_VIEWER=ON and the vcpkg feature 'viewer'");
+  }
+  [[nodiscard]] static std::string glVersion() { return {}; }
+  [[nodiscard]] static bool show(const orb::StereoImages&, const orb::StereoImages&, std::size_t, std::size_t,
+                                 std::int64_t) {
+    return false;
+  }
+  static void setTracking(const orb::Frame&, const orb::TrackingResult&, const orb::VoMap&, cv::Size, double, double,
+                          std::size_t) {}
+};
+
+}  // namespace
+#endif
 
 namespace {
 
@@ -46,6 +163,7 @@ struct Options final {
   std::size_t saveEvery = 50;
   int lineStep = 20;
   bool verbose = false;
+  std::string layoutPath;  ///< ImGui layout file of --show (UTF-8). Empty = the layout is not saved.
   bool show = false;
   bool track = false;
 };
@@ -74,6 +192,8 @@ struct Options final {
       ->check(CLI::PositiveNumber);
   app.add_option("--line-step", o.lineStep, "Row spacing of the check lines [px]")->check(CLI::PositiveNumber);
   app.add_flag("--show", o.show, "Show raw vs rectified pairs in a window (Space: next, P: play, Esc: quit)");
+  app.add_option("--layout", o.layoutPath, "Viewer window layout file (imgui.ini format), saved on exit with --show")
+      ->needs("--show");
   app.add_flag("-v,--verbose", o.verbose, "Per-frame debug logging");
 
   try {
@@ -145,98 +265,15 @@ struct Options final {
   return {};
 }
 
-#ifdef ORB_HAVE_VIEWER
-constexpr const char* kBeforeWindow = "Before rectification (left | right)";
-constexpr const char* kAfterWindow = "After rectification (left | right)";
-
-/// Viewer state that lives across frames.
-struct ViewerControls final {
-  bool playing = false;
-  bool rowLines = true;
-  int lineStep = 20;
-};
-
-/// Left | right side by side, without lines (the viewer draws them as an overlay).
-glviz::Texture& uploadPair(glviz::Texture& texture, const cv::Mat& left, const cv::Mat& right) {
-  cv::Mat pair;
-  cv::hconcat(left, right, pair);
-  const glviz::ImageView view{.data = pair.data,
-                              .width = pair.cols,
-                              .height = pair.rows,
-                              .stride = pair.step,
-                              .format = pair.channels() == 3 ? glviz::PixelFormat::kBgr8 : glviz::PixelFormat::kGray8};
-  if (!texture.upload(view)) {
-    spdlog::error("texture upload failed: {}x{} stride {} bytes", view.width, view.height, view.stride);
-  }
-  return texture;
-}
-
-/// Shows the raw pair (before) and the rectified pair (after) and renders until the user steps on.
-/// Space: next frame, P: play/pause, Esc or closing the window: quit (returns false).
-bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const glviz::Texture& after,
-                     ViewerControls& controls, std::size_t index, std::size_t count, std::int64_t timestampNs) {
-  while (window.beginFrame()) {
-    bool next = controls.playing;
-    bool quit = false;
-
-    if (ImGui::BeginMainMenuBar()) {
-      ImGui::TextUnformatted(std::format("frame {} / {}   t = {} ns", index + 1, count, timestampNs).c_str());
-      ImGui::Separator();
-      if (ImGui::Button(controls.playing ? "Pause (P)" : "Play (P)")) controls.playing = !controls.playing;
-      if (ImGui::Button("Next (Space)")) next = true;
-      ImGui::Checkbox("Row lines", &controls.rowLines);
-      ImGui::SetNextItemWidth(120.0F);
-      ImGui::SliderInt("step [px]", &controls.lineStep, 2, 100);
-      if (ImGui::Button("Quit (Esc)")) quit = true;
-      ImGui::EndMainMenuBar();
-    }
-    if (ImGui::IsKeyPressed(ImGuiKey_Space)) next = true;
-    if (ImGui::IsKeyPressed(ImGuiKey_P, false)) controls.playing = !controls.playing;
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) quit = true;
-
-    const glviz::ImageOptions options{.rowLineStep = controls.rowLines ? controls.lineStep : 0};
-    if (ImGui::Begin(kBeforeWindow)) glviz::image(before, options);
-    ImGui::End();
-    if (ImGui::Begin(kAfterWindow)) glviz::image(after, options);
-    ImGui::End();
-
-    window.endFrame();
-    if (quit) return false;
-    if (next) return true;
-  }
-  return false;
-}
-
-/// The window, its textures and the controls. The window is declared first so that it is destroyed last:
-/// the textures need the GL context while they are destroyed.
-struct Viewer final {
-  Viewer(glviz::Window&& w, int lineStep) : window(std::move(w)), controls{.lineStep = lineStep} {}
-
-  /// Shows one frame (raw and rectified). Returns false when the user quits.
-  bool show(const orb::StereoImages& raw, const orb::StereoImages& rectified, std::size_t index, std::size_t count,
-            std::int64_t timestampNs) {
-    return showBeforeAfter(window, uploadPair(before, raw.left, raw.right),
-                           uploadPair(after, rectified.left, rectified.right), controls, index, count, timestampNs);
-  }
-
-  glviz::Window window;
-  glviz::Texture before;
-  glviz::Texture after;
-  ViewerControls controls;
-};
-#endif
-
 /// Runs the whole pipeline. Returns the process exit code.
 [[nodiscard]] int run(const Options& opts) {
-  if (opts.verbose) {
-    spdlog::set_level(spdlog::level::debug);
-  }
-#ifndef ORB_HAVE_VIEWER
-  if (opts.show) {
+  if (opts.show && !ShowWindow::kAvailable) {  // before any work: the build cannot honour the flag
     spdlog::error("--show needs the glviz viewer: configure with ORB_BUILD_VIEWER=ON and the vcpkg feature 'viewer'");
     return EXIT_FAILURE;
   }
-#endif
+  if (opts.verbose) {
+    spdlog::set_level(spdlog::level::debug);
+  }
 
   const auto config = orb::load_config(opts.settingsPath);
   if (!config) {
@@ -291,20 +328,16 @@ struct Viewer final {
 
   const std::size_t nFrames = opts.maxFrames == 0 ? pairs->size() : std::min(opts.maxFrames, pairs->size());
 
-#ifdef ORB_HAVE_VIEWER
-  std::optional<Viewer> viewer;
+  std::optional<ShowWindow> viewer;
   if (opts.show) {
-    auto window = glviz::Window::create({.title = "stereo_euroc: rectification check",
-                                         .dockRows = {kBeforeWindow, kAfterWindow},
-                                         .log = [](std::string_view message) { spdlog::warn("glviz: {}", message); }});
+    auto window = ShowWindow::open(opts.layoutPath, opts.lineStep);
     if (!window) {
-      spdlog::error("cannot open the viewer: {}", window.error().message);
+      spdlog::error("cannot open the viewer: {}", window.error());
       return EXIT_FAILURE;
     }
-    viewer.emplace(std::move(*window), opts.lineStep);
-    spdlog::info("viewer: OpenGL {}", viewer->window.glVersion());
+    viewer.emplace(std::move(*window));
+    spdlog::info("viewer: OpenGL {}", viewer->glVersion());
   }
-#endif
 
   double totalMs = 0.0;
   std::size_t processed = 0;
@@ -354,11 +387,13 @@ struct Viewer final {
     // One frame (features + stereo depth) serves both the depth dump and the tracker.
     const bool dumpDepth = !opts.depthDir.empty() && i % opts.saveEvery == 0;
     std::optional<orb::Frame> frame;
+    double frameBuildMs = 0.0;
     if (dumpDepth || opts.track) {
       const auto buildStart = std::chrono::steady_clock::now();
       frame.emplace(
           orb::buildFrame(rectified->left, rectified->right, paths.timestamp_ns, stereoCamera, extractor, frameParams));
-      buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildStart).count();
+      frameBuildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildStart).count();
+      buildMs += frameBuildMs;
     }
 
     if (dumpDepth) {
@@ -371,20 +406,21 @@ struct Viewer final {
     if (opts.track) {
       const auto trackStart = std::chrono::steady_clock::now();
       const orb::TrackingResult result = tracker.track(*frame);
-      trackMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - trackStart).count();
+      const double frameTrackMs =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - trackStart).count();
+      trackMs += frameTrackMs;
       if (result.state == orb::TrackingState::ok) {
         // The trajectory is T_wc (camera center and orientation in the world), as evo expects.
         trajectory.push_back({.timestamp_ns = paths.timestamp_ns, .pose = result.tcw.inverse()});
       } else {
         ++nLost;
       }
+      if (viewer) viewer->setTracking(*frame, result, tracker.map(), expectedSize, frameBuildMs, frameTrackMs, nLost);
     }
 
-#ifdef ORB_HAVE_VIEWER
     if (viewer && !viewer->show(*images, *rectified, i, nFrames, paths.timestamp_ns)) {
       break;
     }
-#endif
   }
 
   if (processed > 0) {

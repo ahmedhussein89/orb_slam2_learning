@@ -20,6 +20,6 @@ target_link_libraries(stereo_euroc PRIVATE
 
 # --show needs the glviz viewer (ORB_BUILD_VIEWER=ON, vcpkg feature "viewer").
 if(TARGET glviz::glviz)
-  target_link_libraries(stereo_euroc PRIVATE glviz::glviz)
+  target_link_libraries(stereo_euroc PRIVATE orb_slam2::viewer)
   target_compile_definitions(stereo_euroc PRIVATE ORB_HAVE_VIEWER=1)
 endif()

@@ -1,0 +1,52 @@
+#pragma once
+
+#include "viewer/overlay.hpp"
+
+#include <glviz/texture.hpp>
+#include <glviz/window.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <string>
+#include <utility>
+
+namespace orb::viewer {
+
+/// Viewer state that lives across frames.
+struct ViewerControls final {
+  bool playing = false;
+  bool rowLines = true;
+  int lineStep = 20;
+  bool keypoints = true;
+  bool matches = true;
+  bool mapPoints = true;
+};
+
+/// The window, its textures and the controls. The window is declared first so that it is destroyed last:
+/// the textures need the GL context while they are destroyed.
+class Viewer final {
+ public:
+  /// Opens the window. `layoutPath` is the ImGui layout file (empty = not saved).
+  [[nodiscard]] static std::expected<std::unique_ptr<Viewer>, std::string> create(const std::string& layoutPath,
+                                                                                  int lineStep);
+
+  /// Shows one frame: the raw and the rectified pair, each left | right side by side.
+  /// `overlay` (optional) adds the tracking view: keypoints, matches, map points, stats and the top-down trajectory.
+  /// Returns false when the user quits.
+  [[nodiscard]] bool show(const glviz::ImageView& before, const glviz::ImageView& after, std::size_t index,
+                          std::size_t count, std::int64_t timestampNs, const TrackingOverlay* overlay = nullptr);
+
+  [[nodiscard]] std::string glVersion() const { return window_.glVersion(); }
+
+ private:
+  Viewer(glviz::Window&& window, int lineStep) : window_(std::move(window)), controls_{.lineStep = lineStep} {}
+
+  glviz::Window window_;
+  glviz::Texture before_;
+  glviz::Texture after_;
+  ViewerControls controls_;
+};
+
+}  // namespace orb::viewer
