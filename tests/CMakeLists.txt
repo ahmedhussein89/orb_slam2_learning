@@ -6,6 +6,7 @@ add_executable(orb_slam2_tests
   io_test.cpp
   smoke_test.cpp
   stereo_camera_test.cpp
+  stereo_rectifier_test.cpp
 )
 target_link_libraries(orb_slam2_tests PRIVATE
   orb_slam2::core

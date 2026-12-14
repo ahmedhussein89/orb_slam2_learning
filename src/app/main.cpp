@@ -1,5 +1,6 @@
 #include "core/config.hpp"
 #include "io/euroc_loader.hpp"
+#include "io/stereo_rectifier.hpp"
 
 #include <CLI/CLI.hpp>
 #ifdef ORB_HAVE_VIEWER
@@ -8,13 +9,11 @@
 #include <glviz/window.hpp>
 #include <imgui.h>
 #endif
-#include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <spdlog/spdlog.h>
 
-#include <Eigen/Core>
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -67,59 +66,8 @@ struct Options final {
   return o;
 }
 
-/// Where to sample the raw image for every pixel of the rectified one.
-struct RectifyMaps final {
-  cv::Mat x;
-  cv::Mat y;
-};
-
-struct StereoMaps final {
-  RectifyMaps left;
-  RectifyMaps right;
-};
-
-struct RectifiedPair final {
-  cv::Mat left;
-  cv::Mat right;
-};
-
-[[nodiscard]] cv::Mat toCv(const auto& m) {
-  cv::Mat out(static_cast<int>(m.rows()), static_cast<int>(m.cols()), CV_64F);
-  for (int r = 0; r < out.rows; ++r) {
-    for (int c = 0; c < out.cols; ++c) {
-      out.at<double>(r, c) = m(r, c);
-    }
-  }
-  return out;
-}
-
-/// Builds the rectification maps of one camera. Done once, before the frame loop.
-[[nodiscard]] RectifyMaps buildMaps(const orb::RectificationConfig& cam, cv::Size size) {
-  RectifyMaps maps;
-  // Your code begin here
-  // For every pixel (u, v) of the rectified image, map_x/map_y store where to sample in the raw image.
-  // initUndistortRectifyMap inverts the chain raw -> undistort (K, D) -> rotate (R) -> project with the shared
-  // rectified camera (left 3x3 of P), so remap only has to look up and interpolate.
-  const cv::Mat distortion(cam.D, true);  // k1, k2, p1, p2[, k3] as an Nx1 column
-  const Eigen::Matrix3d newK = cam.P.leftCols<3>();
-  cv::initUndistortRectifyMap(toCv(cam.K), distortion, toCv(cam.R), toCv(newK), size, CV_32F, maps.x, maps.y);
-  // Your code end here
-  return maps;
-}
-
-/// Rectifies one stereo pair. This is the per-frame hot path.
-[[nodiscard]] RectifiedPair rectify(const orb::StereoImages& images, const StereoMaps& maps) {
-  RectifiedPair out;
-  // Your code begin here
-  // Rectify: each output pixel samples the raw image at (map_x, map_y), bilinear interpolation.
-  cv::remap(images.left, out.left, maps.left.x, maps.left.y, cv::INTER_LINEAR);
-  cv::remap(images.right, out.right, maps.right.x, maps.right.y, cv::INTER_LINEAR);
-  // Your code end here
-  return out;
-}
-
 /// The SLAM code downstream expects same-size grayscale images. Returns the problem as text.
-[[nodiscard]] std::expected<void, std::string> validate(const RectifiedPair& pair, cv::Size expectedSize) {
+[[nodiscard]] std::expected<void, std::string> validate(const orb::StereoImages& pair, cv::Size expectedSize) {
   if (pair.left.empty() || pair.right.empty()) {
     return std::unexpected("rectified images are empty");
   }
@@ -151,7 +99,7 @@ struct RectifiedPair final {
 /// Writes the row-check image as `<output_dir>/<timestamp_ns>.png`. Returns the file name.
 [[nodiscard]] std::expected<std::filesystem::path, std::string> saveCheckImage(const std::filesystem::path& outputDir,
                                                                                std::int64_t timestampNs,
-                                                                               const RectifiedPair& pair,
+                                                                               const orb::StereoImages& pair,
                                                                                int lineStep) {
   auto file = outputDir / (std::to_string(timestampNs) + ".png");
   if (!cv::imwrite(file.string(), makeRowCheckImage(pair.left, pair.right, lineStep))) {
@@ -226,7 +174,7 @@ struct Viewer final {
   Viewer(glviz::Window&& w, int lineStep) : window(std::move(w)), controls{.lineStep = lineStep} {}
 
   /// Shows one frame (raw and rectified). Returns false when the user quits.
-  bool show(const orb::StereoImages& raw, const RectifiedPair& rectified, std::size_t index, std::size_t count,
+  bool show(const orb::StereoImages& raw, const orb::StereoImages& rectified, std::size_t index, std::size_t count,
             std::int64_t timestampNs) {
     return showBeforeAfter(window, uploadPair(before, raw.left, raw.right),
                            uploadPair(after, rectified.left, rectified.right), controls, index, count, timestampNs);
@@ -278,7 +226,11 @@ struct Viewer final {
   }
 
   const cv::Size expectedSize{cfg.camera.width, cfg.camera.height};
-  const StereoMaps maps{.left = buildMaps(cfg.left, expectedSize), .right = buildMaps(cfg.right, expectedSize)};
+  const auto rectifier = orb::StereoRectifier::create(cfg.left, cfg.right, expectedSize);
+  if (!rectifier) {
+    spdlog::error("{}", rectifier.error().message);
+    return EXIT_FAILURE;
+  }
 
   const std::size_t nFrames = opts.maxFrames == 0 ? pairs->size() : std::min(opts.maxFrames, pairs->size());
 
@@ -309,10 +261,14 @@ struct Viewer final {
     }
 
     const auto start = std::chrono::steady_clock::now();
-    const RectifiedPair rectified = rectify(*images, maps);
+    const auto rectified = rectifier->rectify(*images);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (!rectified) {
+      spdlog::error("frame {} (t={}): {}", i, paths.timestamp_ns, rectified.error().message);
+      return EXIT_FAILURE;
+    }
 
-    if (const auto valid = validate(rectified, expectedSize); !valid) {
+    if (const auto valid = validate(*rectified, expectedSize); !valid) {
       spdlog::error("frame {} (t={}): {}", i, paths.timestamp_ns, valid.error());
       return EXIT_FAILURE;
     }
@@ -322,7 +278,7 @@ struct Viewer final {
     spdlog::debug("frame {} t={} rectify {:.3f} ms", i, paths.timestamp_ns, ms);
 
     if (!opts.outputDir.empty() && i % opts.saveEvery == 0) {
-      const auto saved = saveCheckImage(opts.outputDir, paths.timestamp_ns, rectified, opts.lineStep);
+      const auto saved = saveCheckImage(opts.outputDir, paths.timestamp_ns, *rectified, opts.lineStep);
       if (!saved) {
         spdlog::error("{}", saved.error());
         return EXIT_FAILURE;
@@ -331,7 +287,7 @@ struct Viewer final {
     }
 
 #ifdef ORB_HAVE_VIEWER
-    if (viewer && !viewer->show(*images, rectified, i, nFrames, paths.timestamp_ns)) {
+    if (viewer && !viewer->show(*images, *rectified, i, nFrames, paths.timestamp_ns)) {
       break;
     }
 #endif
