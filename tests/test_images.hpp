@@ -38,4 +38,21 @@ inline cv::Mat texturedImage(int rows, int cols, std::uint64_t seed) {
   return image;
 }
 
+/// `texturedImage` smoothed like a real camera image (the procedural image has pixel noise of sigma 3 that is far above
+/// real sensor noise and would dominate 11 x 11 SAD windows). Used by the stereo tests.
+inline cv::Mat smoothScene(int rows, int cols, std::uint64_t seed) {
+  cv::Mat image = texturedImage(rows, cols, seed);
+  cv::GaussianBlur(image, image, cv::Size(0, 0), 1.5);
+  return image;
+}
+
+/// Right image of a fronto-parallel scene with constant disparity: every point moves `disparity` px to the left.
+/// Bilinear interpolation makes fractional shifts possible; an integer shift is an exact copy.
+inline cv::Mat shiftedRight(const cv::Mat& left, double disparity) {
+  cv::Mat right;
+  const cv::Matx23d shift(1.0, 0.0, -disparity, 0.0, 1.0, 0.0);
+  cv::warpAffine(left, right, shift, left.size(), cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+  return right;
+}
+
 }  // namespace orbtest
