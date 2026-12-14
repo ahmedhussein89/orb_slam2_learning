@@ -18,6 +18,7 @@ add_executable(orb_slam2_tests
   stereo_camera_test.cpp
   stereo_matching_test.cpp
   stereo_rectifier_test.cpp
+  tracker_test.cpp
 )
 target_link_libraries(orb_slam2_tests PRIVATE
   orb_slam2::core
@@ -25,6 +26,7 @@ target_link_libraries(orb_slam2_tests PRIVATE
   orb_slam2::io
   orb_slam2::map
   orb_slam2::optim
+  orb_slam2::tracking
   orb_slam2::warnings
   GTest::gtest_main
   Eigen3::Eigen
