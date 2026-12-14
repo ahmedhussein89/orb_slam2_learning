@@ -269,7 +269,8 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Model and effort: sonnet, high (escalate to opus only after two failures or with the user's OK).
   - Dependencies: M2, M3, M5.
 
-- [ ] **P4. Orbit, pan and zoom camera** `[ENHANCE]` · owner: YOU or AGENT
+- [x] **P4. Orbit, pan and zoom camera** `[ENHANCE]` · owner: YOU or AGENT
+  - Done: pure OrbitCamera (src/viewer/orbit_camera) with unit tests, a Map panel with LMB orbit / RMB-MMB pan / wheel zoom, follow-camera, top view and reset. glviz SceneView::draw now puts an InvisibleButton over the image (PanelInfo.hovered/active). Mouse wiring not yet checked in a real window.
   - Files: viewer code. Camera math is pure and unit-tested.
   - What and why:
     - Orbit with LMB drag. Pan with RMB or MMB. Zoom with the wheel.
