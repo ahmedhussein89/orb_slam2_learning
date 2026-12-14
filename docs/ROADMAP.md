@@ -455,22 +455,25 @@ VO = visual odometry: pose estimation without loop closing or global map optimiz
 
 **Tasks**
 
-- [ ] **[YOU]** Map initialization from the first stereo frame (points with valid depth).
-- [ ] **[YOU]** Constant-velocity motion model to predict the next pose.
-- [ ] **[YOU]** `SearchByProjection`: project map points into the current frame and match.
-- [ ] **[YOU]** Hand-written motion-only BA (`src/optim/PoseOptimizer`):
-  - [ ] Gauss-Newton (GN) on SE3.
-  - [ ] Huber robust kernel.
-  - [ ] Chi-square thresholds: 7.815 (stereo, 3 DOF) and 5.991 (mono, 2 DOF).
-  - [ ] 4 rounds of outlier rejection.
-- [ ] **[AGENT]** gtest for the pose optimizer on synthetic data (known pose, noise, outliers).
-- [ ] **[AGENT]** Google Benchmark for the pose optimizer.
-- [ ] **[AGENT]** Google Benchmark for the matcher.
+- [x] **[YOU]** Map initialization from the first stereo frame (points with valid depth). (`initializeFromStereoFrame`, `src/tracking`)
+- [x] **[YOU]** Constant-velocity motion model to predict the next pose. (`computeVelocity` / `predictPose`; `Tracker` also has the wide-search fallback and the lost / re-init logic)
+- [x] **[YOU]** `SearchByProjection`: project map points into the current frame and match. (`searchByProjection`, `src/features/projection_matching.*`)
+- [x] **[YOU]** Hand-written motion-only BA (`src/optim/PoseOptimizer`):
+  - [x] Gauss-Newton (GN) on SE3.
+  - [x] Huber robust kernel.
+  - [x] Chi-square thresholds: 7.815 (stereo, 3 DOF) and 5.991 (mono, 2 DOF).
+  - [x] 4 rounds of outlier rejection.
+- [x] **[AGENT]** gtest for the pose optimizer on synthetic data (known pose, noise, outliers).
+- [x] **[AGENT]** Google Benchmark for the pose optimizer.
+- [x] **[AGENT]** Google Benchmark for the matcher. (`benchmarks/matcher_benchmark.cpp`, 500 / 1000 points)
 
 **Exit criteria**
 
-- [ ] MH_01 runs end-to-end.
-- [ ] ATE is recorded (it will drift; that is expected).
+- [ ] MH_01 runs end-to-end. (MH_01 is not available under `data/euroc`, only V1_* and V2_*; `stereo_euroc --track` ran end-to-end on V1_01_easy, see below. Tick this when MH_01 is run.)
+- [x] ATE is recorded (it will drift; that is expected). Real data, V1_01_easy, full run, gcc-release, single thread (`stereo_euroc -s data/euroc/EuRoC.yaml -d data/euroc/V1_01_easy --track`, then `tools/eval/ate.py`: cam0 -> body via `T_BS`, SE3 alignment, no scale):
+  - 2912 / 2912 frames tracked, no frame lost.
+  - **ATE RMSE 0.1361 m** (mean 0.124, median 0.130, max 0.263), track length 57.62 m against 58.56 m ground truth. (Before the orientation check was switched on in the tracker's matcher: RMSE 0.1435 m, length 57.64 m.)
+  - About 44 ms per frame, of which 1.1 ms is `Tracker::track` and the rest `buildFrame` (features + stereo matching); measured with another job running, an earlier quiet run gave 38.9 ms.
 
 ---
 
@@ -672,6 +675,16 @@ Known, deliberate differences (so that a diff against the original oracle is not
 - **`featuresInArea` order**: cells are visited row-major (the original is column-major), so the result order differs. The set of results is the same.
 - **SAD window bounds check** covers the whole shifted window on both sides of the search range; the original checks less carefully and can read outside the level image.
 - **Keypoints are AoS `cv::KeyPoint`** (the architecture document prefers SoA). Revisit if profiling asks for it.
+- **`KeypointGrid` / `featuresInArea` live in `src/features/keypoint_grid.*`** (moved out of `map/frame.hpp`, same namespace and names), because `searchByProjection` is a `features` kernel and `features` must not depend on `map`.
+- **`searchByProjection` is one-to-one**: a keypoint claimed by several map points keeps only the closest one (the original allows duplicates). The ratio test (`nnRatio`) is off by default for the last-frame search, as in the original. The level range is a fixed `level - 1 .. level + 1` (parameters `levelsBelow` / `levelsAbove`); the original picks the range from the forward / backward camera motion.
+- **VO map is a flat struct of arrays (`VoMap`)** with a "last observed frame" per point; points unseen for more than 2 frames are dropped. The original matches against `LastFrame` points only. Matched points take the newest descriptor (the original keeps a distinctive descriptor per point).
+- **Map initialization** needs `minInitPoints = 50` keypoints with a stereo depth (the original: more than 500 keypoints). The stereo VO has no keyframe yet: new points are created after every tracked frame from the nearest unmatched keypoints (all close ones, at least 100), like the original's temporary points.
+- **Fallback tracking** (no bag of words yet): when the motion model fails the search is repeated around the last pose with a 4 x wider radius. After `maxLostFrames` (10) failures the map is dropped and the tracker initializes again at the last good pose (the original resets the whole system).
+- **Pose optimizer solves the normal equations with a hand-written 6 x 6 Cholesky**, not `Eigen::LDLT`: GCC 15 `-O3` reports a false `-Wnull-dereference` inside Eigen's LDLT (an error with warnings-as-errors). It lives in `detail::solveSpd6` (`optim/spd_solve.hpp`); a pivot below `1e-12` times its diagonal entry counts as singular and stops the optimization at the pose reached.
+- **Pose optimizer rounds continue from the refined pose.** Each round starts from the pose the previous round found; the original restarts every round from the initial pose (only the outlier flags carry over).
+- **Plain Gauss-Newton**, no Levenberg-Marquardt damping and no cost check after a step; the original uses g2o's LM. A step is never rejected here, so a very bad initial pose can diverge (the constant-velocity prediction is close enough in practice).
+- **Orientation histogram uses 30 bins of 12 degrees** (`orientationBins = 30`, bin = `round(angle * 30 / 360)`). As far as we can tell the original computes the bin with `factor = 1 / HISTO_LENGTH` (= 1/30) instead of `HISTO_LENGTH / 360`, so its bins are effectively 30 degrees wide (about 12 used); kept as a quirk-free variant here. Not verified against a patched build.
+- **`addNewPoints` counts only the points it adds.** The original's `nPoints` (the temporary points of `UpdateLastFrame`) also includes the keypoints that already have a map point, and stops at `depth > thDepth && nPoints > 100`; here the 100-point minimum applies to new points only, so a few more far points can be added.
 
 ---
 
@@ -701,9 +714,10 @@ Known, deliberate differences (so that a diff against the original oracle is not
 - [x] Grid and depth gtests
 
 ### Phase 4
-- [ ] Pose optimizer synthetic gtests
-- [ ] Pose optimizer benchmark
-- [ ] Matcher benchmark
+- [x] `tools/eval/ate.py`: dependency-free ATE (cam0 -> body, SE3 alignment) for machines without evo
+- [x] Pose optimizer synthetic gtests
+- [x] Pose optimizer benchmark
+- [x] Matcher benchmark
 
 ### Phase 5
 - [ ] `ORBvoc.txt` → binary converter
