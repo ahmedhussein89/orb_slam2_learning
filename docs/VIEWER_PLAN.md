@@ -24,26 +24,26 @@ Model and effort per task are suggestions from the planning pass. Keep them unle
 
 ## Current state
 
-**glviz** (`thirdparty/glviz`, about 360 lines of our own code):
+**glviz** (`thirdparty/glviz`, a submodule, pushed to origin/main at cda2525):
 
-- `Window` is created through `std::expected<Window, Error>`. It uses GLFW, a GL 3.1 context and glbinding, and Dear ImGui 1.93.0-docking. It sets up a dockspace and an initial row layout.
-- `Texture` stores RGBA8 and converts from `ImageView` (gray, RGB, BGR, RGBA) on the CPU.
-- `image()` is a widget that fits the image to the window, draws row guide lines and shows a hover tooltip.
-- Install and export config uses `find_dependency(glfw3, glbinding)`.
-- There are no tests and no example.
+- `Window` is created through `std::expected<Window, Error>`. It uses GLFW, a GL 3.1 context and glbinding, and Dear ImGui docking. It sets up a dockspace and a row layout.
+- `Texture` stores RGBA8 and converts from `ImageView` on the CPU.
+- `image()` is a widget that fits the image to the window, with row guide lines and a hover tooltip.
+- There is a RAII GL layer (Program, Buffer, VertexArray, Framebuffer, Renderbuffer) and a `SceneView` that renders points and lines to an FBO shown in a dockable panel (P3).
+- Tests exist in `tests/glviz_*_test.cpp` (window, texture, image widget, scene view). They need a display and skip without one.
 
-**Port**: `ports/glviz` builds from `../../thirdparty/glviz`. It is at `port-version 1` and skips the copyright check.
+**Port**: `ports/glviz` builds from `../../thirdparty/glviz`. It takes `GLVIZ_REF` from the portfile, which `tools/update_glviz_ref.sh` rewrites. `cmake/GlvizPortCheck.cmake` fails configure on a mismatch.
 
 **orb_slam2 wiring**:
 
 - `ORB_BUILD_VIEWER` has a guard that checks the vcpkg feature matches.
 - The root `CMakeLists.txt` calls `find_package(glviz)`.
 - `src/app` links glviz when `TARGET glviz::glviz` exists and defines `ORB_HAVE_VIEWER`.
-- The viewer is OFF in every checked-in preset. Viewer presets exist only in the gitignored `CMakeUserPresets.json`, so CI never builds glviz.
+- The viewer is OFF in the default presets. `gcc-release-viewer` is checked in for the viewer CI job (M5, not yet confirmed green). Other viewer presets are in the gitignored `CMakeUserPresets.json`.
 
-**Current usage**: `stereo_euroc --show` only shows raw vs rectified pairs. It runs inline and blocks the frame loop. The viewer code lives in `src/app/main.cpp`.
+**Current usage**: `stereo_euroc --show` runs the viewer inline and blocks the frame loop. `src/viewer` now holds the viewer code: `viewer.cpp`, `overlay.cpp` (trackers and stats), `orbit_camera.cpp` (P4), `map_lines.cpp` (frustum and edge builders, P6 and P7), and a Map panel with a map point cloud and Map options (fd6c883).
 
-**Missing pieces**: there is no `src/viewer` module, no snapshot structs and no 3D rendering.
+**Missing pieces**: no threaded mode yet (P2), no snapshot filling from `Map` (P1, [YOU]), and no live ATE or trajectory-vs-ground-truth drawing (P8).
 
 **Phase 4 data that exists but is not shown**:
 
@@ -54,7 +54,7 @@ Model and effort per task are suggestions from the planning pass. Keep them unle
 **Gaps**:
 
 - `Tracker::track` drops `TrackAttempt::inliers`. A per-keypoint "tracked" flag therefore needs a [YOU] change in `src/tracking`.
-- There is no C++ ground-truth loader. Ground truth exists only as Python in `tools/eval`.
+- The C++ ground-truth loader exists (P8, `src/io/euroc_groundtruth`). Drawing it in the viewer does not.
 
 **Design constraint**: GLFW needs `glfwInit`, window creation and event polling on the main thread. So the viewer owns the main thread and SLAM runs on a worker `std::jthread`. This is the reverse of the original ORB-SLAM2.
 
@@ -122,10 +122,10 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Model and effort: sonnet, medium.
   - Dependencies: M1, M4.
   - Note from M4: add a CI step `tools/update_glviz_ref.sh && git diff --exit-code ports/glviz` here (the configure check already fails on a stale ref).
-  - Status: implemented, local checks: CMakePresets.json parses, `cmake --list-presets` shows gcc-release-viewer, ci.yml parses (PyYAML), configure + build + `xvfb-run -a ctest --preset gcc-release-viewer` 280/280 passed locally; the glviz repo is now public, so no secret is needed; remaining: push to see CI green.
+  - Status: implemented, local checks: CMakePresets.json parses, `cmake --list-presets` shows gcc-release-viewer, ci.yml parses (PyYAML), configure + build + `xvfb-run -a ctest --preset gcc-release-viewer` 280/280 passed locally; the glviz repo is now public, so no secret is needed. Pushed, but the CI run for fd6c883 was still in progress at the last check, so not green yet. Unticked until it is green.
 
-- [x] **M6. glviz tests** `[FIX]` · owner: AGENT
-  - Status: tests pass locally under xvfb-run; the M5 CI part is not verified here.
+- [ ] **M6. glviz tests** `[FIX]` · owner: AGENT
+  - Status: tests pass locally under xvfb-run. Unticked because the done-when also needs the M5 CI job, which is not green yet.
   - Files: `tests/glviz_test.cpp`, guarded by `if(TARGET glviz::glviz)`, or a glviz-local test target.
   - What and why:
     - Pure tests for `to_rgba`: stride and padding, BGR swap, RGBA passthrough.
@@ -162,7 +162,7 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Done when: the text is readable at 150% on Windows.
   - Model and effort: sonnet, low.
   - Dependencies: none.
-  - Verified by unit tests and build only; the 150% readability check on Windows is still to be done by hand.
+  - Caveat: verified by unit tests and build only. The 150% readability check on Windows is still to be done by hand.
 
 - [x] **Q2. Stop spinning when idle** `[ENHANCE]` · owner: AGENT
   - Files: `window.hpp`, `window.cpp`, `main.cpp`.
@@ -199,7 +199,7 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Model and effort: sonnet, medium.
   - Dependencies: Q5. The snapshot struct shapes come from P1; until then start with a minimal `FrameSnapshot`.
 
-- [x] **Q7. Tracking view for `--show` with `--track`** `[ENHANCE]` · owner: YOU or AGENT
+- [ ] **Q7. Tracking view for `--show` with `--track`** `[ENHANCE]` · owner: YOU or AGENT
   - Files: viewer code. The per-keypoint inlier flag needs a [YOU] change in `src/tracking`.
   - What and why, using Phase 4 data only:
     - The left rectified image, with keypoints coloured by stereo match or depth.
@@ -210,7 +210,8 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Done when: on real data the overlay shows sensible keypoints and matches, and the stats update every frame.
   - Model and effort: sonnet, medium.
   - Dependencies: Q5, Q6.
-  - Per-keypoint inlier flags are not done: they need TrackingResult to carry inlier keypoint indices (a [YOU] change in src/tracking, not approved). Overlay structs in src/viewer/overlay.hpp duplicate orb::FrameSnapshot; to be replaced when P2/P10 wire the real snapshots. Not yet checked on real data by eye.
+  - Unticked: the per-keypoint inlier flags are not done. They need TrackingResult to carry inlier keypoint indices (a [YOU] change in src/tracking, not approved). The real-data check is also not done.
+  - Done so far: the overlay with keypoints and stereo/`uRight` matches and the stats (`src/viewer/overlay.cpp`, `overlay.hpp`). Overlay structs in `overlay.hpp` duplicate orb::FrameSnapshot; to be replaced when P2/P10 wire the real snapshots.
 
 - [x] **Q8. 2D top-down trajectory** `[ENHANCE]` · owner: YOU or AGENT
   - Files: viewer code.
@@ -218,7 +219,7 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Done when: on a `--track` run the top-down x/z polyline grows live and matches the pose output in `--track` mode.
   - Model and effort: haiku, medium.
   - Dependencies: Q6.
-  - Not yet checked on real data by eye.
+  - Caveat: ticked, but not yet checked on real data or in a window by eye.
 
 - [x] **Q9. Naming convention decision** `[FIX]` · owner: AGENT (after user OK)
   - Files: glviz public API and its consumers.
@@ -270,7 +271,8 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Dependencies: M2, M3, M5.
 
 - [x] **P4. Orbit, pan and zoom camera** `[ENHANCE]` · owner: YOU or AGENT
-  - Done: pure OrbitCamera (src/viewer/orbit_camera) with unit tests, a Map panel with LMB orbit / RMB-MMB pan / wheel zoom, follow-camera, top view and reset. glviz SceneView::draw now puts an InvisibleButton over the image (PanelInfo.hovered/active). Mouse wiring not yet checked in a real window.
+  - Done: pure OrbitCamera (src/viewer/orbit_camera) with unit tests, a Map panel with LMB orbit / RMB-MMB pan / wheel zoom, follow-camera, top view and reset. glviz SceneView::draw now puts an InvisibleButton over the image (PanelInfo.hovered/active).
+  - Caveat: mouse wiring (LMB/RMB/wheel only while the panel is hovered) is not yet checked in a real window.
   - Files: viewer code. Camera math is pure and unit-tested.
   - What and why:
     - Orbit with LMB drag. Pan with RMB or MMB. Zoom with the wheel.
@@ -281,6 +283,8 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Dependencies: P3.
 
 - [ ] **P5. 3D map points** `[ENHANCE]` · owner: YOU or AGENT
+  - Done so far: version-gated upload (viewer.cpp, glviz scene_view.cpp); capacity doubling checked in code and covered by `GlvizSceneView.PointBufferDoublesAndStillRendersAfterGrowth` (power of two, never shrinks, renders after growth); `GlvizSceneView.Prints50kPointTimings` prints CPU ms per `render` call for 50k points (loose bound 250 ms). Under xvfb/llvmpipe (software GL, Debug): 3.07 ms/frame with the persistent buffer, 2.48 ms/frame with a re-upload every frame, i.e. no measurable difference there (software raster dominates).
+  - Caveat, so unticked: the exit criterion (50k points at 60 fps on a real GPU, tracking time within noise with the viewer on) is not measured; llvmpipe numbers say nothing about a real GPU.
   - Files: viewer and glviz code.
   - What and why:
     - A dynamic VBO with capacity doubling. Orphan the buffer (`glBufferData(nullptr)` then `SubData`).
@@ -292,6 +296,8 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Dependencies: P1, P3. The Tracy profiling zones task from the roadmap (feature `profiling`); without it, measure with `std::chrono` timers.
 
 - [ ] **P6. Keyframe frustums and current camera** `[ENHANCE]` · owner: YOU or AGENT
+  - Done so far: `frustumLines` in `src/viewer/map_lines.cpp`, with tests. Now wired: `snapshotLines()` builds keyframe frustums plus the current camera (different colour, skipped for an all-zero `currentPose`) from a `MapSnapshot`; `Viewer::setMapSource(const SnapshotBuffer<MapSnapshot>*)` makes the Map panel read the newest snapshot once per frame (null or empty = nothing drawn). Map options has `frustums` and `frustum scale`. Tests: `MapSnapshotLines.*` (synthetic snapshots).
+  - Caveat, so unticked: no code fills a `MapSnapshot` yet (P1 producer is [YOU]) and `src/app` does not call `setMapSource`, so frustums were never seen rendered, in the app or in an xvfb test. Lines are rebuilt and re-uploaded every frame (GL_STREAM_DRAW).
   - Files: viewer code.
   - What and why: expand the frustums on the CPU into a line list, with 16 vertices per keyframe. GL 3.1 has no `glVertexAttribDivisor` (that is 3.3), so no instancing.
   - Done when: a test checks the 16-vertex frustum expansion for a known pose; frustums for a known keyframe set render in the xvfb test or app.
@@ -299,6 +305,8 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Dependencies: P5. Phase 6 keyframes.
 
 - [ ] **P7. Covisibility and spanning-tree edges** `[ENHANCE]` · owner: YOU or AGENT
+  - Done so far: edge line builder with a `minWeight` threshold in `src/viewer/map_lines.cpp`. Now wired through `snapshotLines()`: covisibility edges (>= `min weight` slider) and spanning-tree edges (checkbox, not weight-filtered) in the Map options panel. `MapSnapshot` gained `covisWeights` (parallel to `covisEdges`; empty means unknown weight, which is never hidden). Tests: `MapSnapshotLines.CovisibilityMinWeightSlider` etc.
+  - Caveat, so unticked: same as P6, nothing produces a snapshot yet, so the slider hiding real edges is not seen. The producer must fill `covisWeights` (needs user OK on the new field).
   - Files: viewer code.
   - What and why: line lists built from the snapshot edge index pairs. Add a weight-threshold slider.
   - Done when: a test checks the edge line list from known index pairs; the slider hides edges below the weight threshold.
@@ -318,6 +326,7 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Dependencies: P5.
 
 - [ ] **P9. ImGui panels** `[ENHANCE]` · owner: YOU or AGENT
+  - Done so far: stats text only. No PlotLines history, no control panel, no layer toggles.
   - Files: viewer code.
   - What and why:
     - Stats panel: state, counts, per-stage ms, and `ImGui::PlotLines` history of inliers and ms.
@@ -328,6 +337,7 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Dependencies: P2.
 
 - [ ] **P10. Rectified image with keypoints and matches in threaded mode** `[ENHANCE]` · owner: YOU or AGENT
+  - Not started. Depends on P2 and P1.
   - Files: viewer code.
   - What and why: Q7 driven from `FrameSnapshot`. Image bytes are copied on the SLAM side. The `Texture` upload happens only on the viewer thread.
   - Done when: with the viewer in threaded mode, the overlay matches the inline `--show` overlay on the same frame, and the Texture upload happens only on the viewer thread (assert from M2 does not fire).
