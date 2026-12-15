@@ -22,6 +22,7 @@ struct MapSnapshot {
   std::vector<float> points;                             // xyz per map point (3 floats each)
   std::vector<std::uint8_t> pointFlags;                  // one PointFlag mask per map point
   std::vector<std::array<std::uint32_t, 2>> covisEdges;  // indices into keyFramePoses
+  std::vector<float> covisWeights;                       // shared-point count per covisEdges entry (empty: unknown)
   std::vector<std::array<std::uint32_t, 2>> treeEdges;   // spanning-tree edges, indices into keyFramePoses
   std::array<float, 12> currentPose{};                   // row-major 3x4 T_wc of the current frame
 };

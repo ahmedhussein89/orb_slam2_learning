@@ -1,5 +1,8 @@
 #pragma once
 
+#include "core/snapshot.hpp"
+#include "core/snapshot_buffer.hpp"
+#include "viewer/map_lines.hpp"
 #include "viewer/orbit_camera.hpp"
 #include "viewer/overlay.hpp"
 
@@ -28,6 +31,7 @@ struct ViewerControls final {
   bool followCamera = false;
   MapColorMode mapColorMode = MapColorMode::all;
   float mapPointSize = 2.0F;  ///< In pixels at 100 % DPI scale.
+  MapLineOptions mapLines;    ///< Frustums, covisibility and spanning-tree edges (need a MapSnapshot).
 };
 
 /// The map points as GPU vertices, rebuilt only when the overlay versions or the colour mode change; plus the CPU time
@@ -57,10 +61,15 @@ class Viewer final {
   [[nodiscard]] bool show(const glviz::ImageView& before, const glviz::ImageView& after, std::size_t index,
                           std::size_t count, std::int64_t timestampNs, const TrackingOverlay* overlay = nullptr);
 
+  /// Where the Map panel reads keyframes and edges from (not owned, must outlive the Viewer; null = none). The viewer
+  /// takes the newest snapshot once per frame and holds no lock while drawing. No snapshot: no frustums or edges.
+  void setMapSource(const SnapshotBuffer<MapSnapshot>* source) { mapSource_ = source; }
+
   [[nodiscard]] std::string glVersion() const { return window_.glVersion(); }
 
  private:
-  Viewer(glviz::Window&& window, int lineStep) : window_(std::move(window)), controls_{.lineStep = lineStep} {}
+  Viewer(glviz::Window&& window, int lineStep)
+      : window_(std::move(window)), controls_{.lineStep = lineStep, .mapLines = {}} {}
 
   glviz::Window window_;
   glviz::Texture before_;
@@ -69,6 +78,7 @@ class Viewer final {
   MapCloud cloud_;
   OrbitCamera camera_;
   ViewerControls controls_;
+  const SnapshotBuffer<MapSnapshot>* mapSource_ = nullptr;
 };
 
 }  // namespace orb::viewer

@@ -11,8 +11,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <memory>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace orb::viewer {
 namespace {
@@ -137,8 +139,9 @@ void updateCloud(MapCloud& cloud, const TrackingOverlay& overlay, MapColorMode m
 }
 
 /// Colour mode, point size and the CPU cost of the map panel.
-void drawMapOptions(ViewerControls& controls, const MapCloud& cloud, std::uint64_t uploads) {
-  placePanel(kPanelWidth, 120.0F, 836.0F);
+void drawMapOptions(ViewerControls& controls, const MapCloud& cloud, std::uint64_t uploads,
+                    const MapSnapshot* snapshot) {
+  placePanel(kPanelWidth, 220.0F, 836.0F);
   if (ImGui::Begin(kMapOptionsWindow)) {
     constexpr std::array<const char*, 2> kModes{"all", "local (in view)"};
     int mode = static_cast<int>(controls.mapColorMode);
@@ -146,6 +149,19 @@ void drawMapOptions(ViewerControls& controls, const MapCloud& cloud, std::uint64
       controls.mapColorMode = static_cast<MapColorMode>(mode);
     }
     ImGui::SliderFloat("point size", &controls.mapPointSize, 1.0F, 8.0F, "%.1f px");
+    MapLineOptions& lines = controls.mapLines;
+    ImGui::Checkbox("frustums", &lines.frustums);
+    ImGui::SliderFloat("frustum scale", &lines.frustumScale, 0.01F, 1.0F, "%.2f", ImGuiSliderFlags_Logarithmic);
+    ImGui::Checkbox("covisibility", &lines.covisibility);
+    ImGui::SameLine();
+    ImGui::Checkbox("spanning tree", &lines.tree);
+    ImGui::SliderFloat("min weight", &lines.minWeight, 0.0F, 200.0F, "%.0f");
+    if (snapshot != nullptr) {
+      ImGui::Text("%zu keyframes, %zu covis / %zu tree edges", snapshot->keyFramePoses.size(),
+                  snapshot->covisEdges.size(), snapshot->treeEdges.size());
+    } else {
+      ImGui::TextUnformatted("no map snapshot");
+    }
     ImGui::Text("%zu points, %llu uploads", cloud.vertices.size(), static_cast<unsigned long long>(uploads));
     ImGui::Text("map panel %.2f ms (avg %.2f), colour %.2f ms", cloud.drawMs, cloud.smoothDrawMs, cloud.colorMs);
   }
@@ -157,7 +173,7 @@ constexpr float kAxisLength = 1.0F;
 /// The 3D map panel: world axes (x red, y green, z blue) and the current camera. LMB drag orbits, RMB or MMB drag
 /// pans, the wheel zooms; the mouse is read from ImGui only while the panel is hovered (or a drag started in it).
 void drawMap(glviz::SceneView& view, OrbitCamera& camera, const ViewerControls& controls, MapCloud& cloud,
-             const TrackingOverlay* overlay) {
+             const TrackingOverlay* overlay, const MapSnapshot* snapshot) {
   const auto start = std::chrono::steady_clock::now();
   OrbitCamera::Vec3 position{0.0F, 0.0F, 0.0F};
   if (overlay != nullptr && !overlay->trajectory.empty()) {
@@ -183,9 +199,9 @@ void drawMap(glviz::SceneView& view, OrbitCamera& camera, const ViewerControls& 
                                                        {cx, cy + kCross, cz, 255, 200, 0, 255},
                                                        {cx, cy, cz - kCross, 255, 200, 0, 255},
                                                        {cx, cy, cz + kCross, 255, 200, 0, 255}}};
-  std::array<glviz::ColorVertex, 12> lines{};
-  std::ranges::copy(axes, lines.begin());
-  std::ranges::copy(cameraCross, lines.begin() + 6);
+  std::vector<glviz::ColorVertex> lines = snapshotLines(snapshot, controls.mapLines);
+  lines.insert(lines.end(), axes.begin(), axes.end());
+  lines.insert(lines.end(), cameraCross.begin(), cameraCross.end());
 
   if (overlay != nullptr) updateCloud(cloud, *overlay, controls.mapColorMode);
   glviz::Scene scene;
@@ -216,7 +232,8 @@ void drawMap(glviz::SceneView& view, OrbitCamera& camera, const ViewerControls& 
 /// repeat (holding them down must not skip frames or flip play/pause); Esc is a one-shot as well.
 bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const glviz::Texture& after,
                      glviz::SceneView& map, MapCloud& cloud, OrbitCamera& camera, ViewerControls& controls,
-                     std::size_t index, std::size_t count, std::int64_t timestampNs, const TrackingOverlay* overlay) {
+                     std::size_t index, std::size_t count, std::int64_t timestampNs, const TrackingOverlay* overlay,
+                     const SnapshotBuffer<MapSnapshot>* mapSource) {
   bool firstFrame = true;
   // Paused: sleep until an event instead of spinning (but not before the first frame of this call).
   while (window.beginFrame(!controls.playing && !firstFrame)) {
@@ -264,8 +281,9 @@ bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const 
       drawStats(overlay->stats);
       drawTrajectory(overlay->trajectory);
     }
-    drawMap(map, camera, controls, cloud, overlay);
-    drawMapOptions(controls, cloud, map.uploadCount());
+    const std::shared_ptr<const MapSnapshot> snapshot = mapSource != nullptr ? mapSource->latest() : nullptr;
+    drawMap(map, camera, controls, cloud, overlay, snapshot.get());
+    drawMapOptions(controls, cloud, map.uploadCount(), snapshot.get());
 
     window.endFrame();
     if (quit) return false;
@@ -290,7 +308,7 @@ std::expected<std::unique_ptr<Viewer>, std::string> Viewer::create(const std::st
 bool Viewer::show(const glviz::ImageView& before, const glviz::ImageView& after, std::size_t index, std::size_t count,
                   std::int64_t timestampNs, const TrackingOverlay* overlay) {
   return showBeforeAfter(window_, upload(before_, before), upload(after_, after), map_, cloud_, camera_, controls_,
-                         index, count, timestampNs, overlay);
+                         index, count, timestampNs, overlay, mapSource_);
 }
 
 }  // namespace orb::viewer

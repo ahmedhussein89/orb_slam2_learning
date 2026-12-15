@@ -85,4 +85,72 @@ TEST(MapLinesEdge, OutOfRangeSkippedAndEmptyInput) {
   EXPECT_TRUE(edgeLines({}, edges, 0.0F, kColour).empty());
 }
 
+orb::MapSnapshot makeSnapshot() {
+  orb::MapSnapshot s;
+  s.keyFramePoses = {kIdentity, kRotated, kIdentity};
+  s.covisEdges = {{0, 1}, {1, 2}, {0, 2}};
+  s.covisWeights = {30.0F, 10.0F, 20.0F};
+  s.treeEdges = {{0, 1}, {1, 2}};
+  s.currentPose = kRotated;
+  return s;
+}
+
+TEST(MapSnapshotLines, NullSnapshotDrawsNothing) {
+  EXPECT_TRUE(orb::viewer::snapshotLines(nullptr, {}).empty());
+  const orb::MapSnapshot empty;  // default: no keyframes, currentPose all zeros
+  EXPECT_TRUE(orb::viewer::snapshotLines(&empty, {.tree = true}).empty());
+}
+
+TEST(MapSnapshotLines, FrustumsAndCurrentCamera) {
+  const auto s = makeSnapshot();
+  const auto v = orb::viewer::snapshotLines(&s, {.frustums = true, .covisibility = false});
+  ASSERT_EQ(v.size(), 4 * 16U);  // 3 keyframes + the current camera
+  EXPECT_EQ(v[0].g, orb::viewer::kKeyframeColour[1]);
+  EXPECT_EQ(v[3 * 16].r, orb::viewer::kCurrentCameraColour[0]);
+  EXPECT_EQ(v[3 * 16].g, orb::viewer::kCurrentCameraColour[1]);
+  // A zero currentPose is "no current camera".
+  auto noCurrent = s;
+  noCurrent.currentPose = {};
+  EXPECT_EQ(orb::viewer::snapshotLines(&noCurrent, {.frustums = true, .covisibility = false}).size(), 3 * 16U);
+  EXPECT_TRUE(orb::viewer::snapshotLines(&s, {.frustums = false, .covisibility = false}).empty());
+}
+
+TEST(MapSnapshotLines, FrustumScaleIsApplied) {
+  const auto s = makeSnapshot();
+  const auto small = orb::viewer::snapshotLines(&s, {.frustumScale = 1.0F, .covisibility = false});
+  const auto big = orb::viewer::snapshotLines(&s, {.frustumScale = 2.0F, .covisibility = false});
+  ASSERT_EQ(small.size(), big.size());
+  EXPECT_FLOAT_EQ(big[1].z, 2.0F);  // identity keyframe, corner at z = scale
+  EXPECT_FLOAT_EQ(small[1].z, 1.0F);
+}
+
+TEST(MapSnapshotLines, CovisibilityMinWeightSlider) {
+  const auto s = makeSnapshot();
+  const auto count = [&](float minWeight, bool tree) {
+    return orb::viewer::snapshotLines(&s, {.frustums = false, .tree = tree, .minWeight = minWeight}).size();
+  };
+  EXPECT_EQ(count(0.0F, false), 6U);   // 3 edges
+  EXPECT_EQ(count(15.0F, false), 4U);  // weight 10 hidden
+  EXPECT_EQ(count(25.0F, false), 2U);
+  EXPECT_EQ(count(31.0F, false), 0U);
+  EXPECT_EQ(count(31.0F, true), 4U);  // tree edges ignore minWeight
+  EXPECT_EQ(count(0.0F, true), 10U);
+}
+
+TEST(MapSnapshotLines, MissingWeightsNeverHideEdges) {
+  auto s = makeSnapshot();
+  s.covisWeights.clear();
+  EXPECT_EQ(orb::viewer::snapshotLines(&s, {.frustums = false, .minWeight = 1000.0F}).size(), 6U);
+  const auto edges = orb::viewer::covisibilityEdges(s);
+  ASSERT_EQ(edges.size(), 3U);
+  EXPECT_EQ(edges[1].a, 1U);
+  EXPECT_EQ(edges[1].b, 2U);
+}
+
+TEST(MapSnapshotLines, OutOfRangeEdgeIndicesAreSkipped) {
+  auto s = makeSnapshot();
+  s.treeEdges = {{0, 9}, {1, 2}};
+  EXPECT_EQ(orb::viewer::snapshotLines(&s, {.frustums = false, .covisibility = false, .tree = true}).size(), 2U);
+}
+
 }  // namespace
