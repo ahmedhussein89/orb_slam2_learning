@@ -253,4 +253,29 @@ TEST(GlvizWindow, CapToWorkAreaIgnoresUnknownWorkArea) {
   EXPECT_EQ(glviz::capToWorkArea({2400, 1350}, -1, 1080).height, 1350);
 }
 
+// The M2 thread guard: a Texture upload from a thread other than the Window's must trip the debug assert (this is
+// what the threaded --show mode relies on: the worker never uploads). Asserts compile out under NDEBUG.
+TEST(GlvizWindow, TextureUploadOnTheWindowThreadWorks) {
+  auto window = glviz::Window::create(testOptions());
+  GLVIZ_REQUIRE_WINDOW(window);
+  const std::vector<std::uint8_t> pixels(4 * 4, 128);
+  glviz::Texture texture;
+  EXPECT_TRUE(texture.upload({.data = pixels.data(), .width = 4, .height = 4}));
+}
+
+#ifndef NDEBUG
+TEST(GlvizWindowDeathTest, TextureUploadOffTheWindowThreadAsserts) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  auto window = glviz::Window::create(testOptions());
+  GLVIZ_REQUIRE_WINDOW(window);
+  const std::vector<std::uint8_t> pixels(4 * 4, 128);
+  glviz::Texture texture;
+  ASSERT_TRUE(texture.upload({.data = pixels.data(), .width = 4, .height = 4}));
+  // threadsafe style re-runs the test in a child; the statement runs there on a second thread.
+  EXPECT_DEATH(
+      { std::thread([&] { (void)texture.upload({.data = pixels.data(), .width = 4, .height = 4}); }).join(); },
+      "off the Window's thread");
+}
+#endif
+
 }  // namespace
