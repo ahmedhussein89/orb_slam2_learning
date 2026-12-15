@@ -332,7 +332,9 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Dependencies: P5.
 
 - [ ] **P9. ImGui panels** `[ENHANCE]` · owner: YOU or AGENT
-  - Done so far: stats text only. No PlotLines history, no control panel, no layer toggles.
+  - Status note (AGENT, implemented, not ticked): beyond the P2 Playback panel and the stats text, there is now a "Stats plots" panel (menu bar checkbox "Plots", closable) with `ImGui::PlotLines` history of keypoints, stereo matches, tracked points (map matches), inliers, buildFrame ms, track ms and frame ms. History is `RingBuffer` / `StatsHistory` in `src/viewer/stats_history.hpp` (GL-free, 6 unit tests in `tests/viewer_stats_history_test.cpp`). Data arrives through a new lossless `EventQueue<FrameStats>` that the worker fills in `setTracking` and the viewer thread drains once per UI frame (no frame is lost when the window skips frames). Playback panel gained "Step N" (N-steps, 1..1000, calls `gate.step()` N times while paused). Layer toggles already existed in the menu bar and the Map options panel (rows, keypoints, matches, map points, frustums, covisibility, tree, trajectories); map point size slider exists.
+  - Verified: build and `ctest --preset gcc-debug-viewer` 380/380 pass. `--track --show --max-frames 12` under Xvfb with synthetic Space / P / Esc starts, processes the frames and exits cleanly with no ImGui or GL error in the log.
+  - Not done / caveats: panels were not looked at in a real window (no screenshot), so layout, plot scaling and the panel position (below the Map options panel, may be off screen on small windows) are unchecked. Per-layer point colour is not implemented (only map point size). No map / keyframe counts in the plots: they need a `MapSnapshot` that nothing fills yet (the Map options panel already shows the counts when a snapshot exists). Plots need `--track`; without it the panel says so. Left unticked until looked at by eye.
   - Files: viewer code.
   - What and why:
     - Stats panel: state, counts, per-stage ms, and `ImGui::PlotLines` history of inliers and ms.
