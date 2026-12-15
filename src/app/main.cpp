@@ -69,7 +69,7 @@ class ShowSession final {
   }
 
   /// Runs the window until the user quits.
-  void runWindow(orb::PlaybackGate& gate) { viewer_->run(gate, frames_, poses_); }
+  void runWindow(orb::PlaybackGate& gate) { viewer_->run(gate, frames_, poses_, stats_); }
 
   // ---- Worker thread ----
 
@@ -144,6 +144,12 @@ class ShowSession final {
                .buildMs = buildMs,
                .trackMs = trackMs,
                .lostCount = static_cast<int>(nLost)};
+    stats_.push({.keypoints = o.stats.keypointsLeft,
+                 .stereoMatches = o.stats.stereoMatches,
+                 .mapMatches = o.stats.numMatches,
+                 .inliers = o.stats.numInliers,
+                 .buildMs = buildMs,
+                 .trackMs = trackMs});
     if (result.state == orb::TrackingState::ok) {  // the same T_wc as the --track trajectory
       const Eigen::Vector3d position = result.tcw.inverse().translation();
       o.trajectory.push_back({.x = position.x(), .z = position.z()});
@@ -195,6 +201,7 @@ class ShowSession final {
   // Hand-off (thread safe). The worker writes, the window reads.
   orb::SnapshotBuffer<orb::viewer::ViewerFrame> frames_;
   orb::EventQueue<orb::viewer::EstimatedPose> poses_;
+  orb::EventQueue<orb::viewer::FrameStats> stats_;
   // Worker side only.
   MapSignature mapSignature_;
   std::optional<orb::viewer::TrackingOverlay> overlay_;  ///< Set once --track feeds `setTracking`.

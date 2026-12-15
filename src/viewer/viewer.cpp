@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <format>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -236,8 +237,40 @@ void drawMap(glviz::SceneView& view, OrbitCamera& camera, const ViewerControls& 
   if (info.hovered) camera.zoom(io.MouseWheel);
 }
 
+constexpr const char* kPlotsWindow = "Stats plots";
+
+/// One labelled sparkline: the newest value in the label, the range 0 .. max of the kept history.
+void plotSeries(const char* label, const RingBuffer& ring, int decimals) {
+  const std::string overlayText = std::format("{:.{}f}", ring.latest(), decimals);
+  const float top = std::max(ring.maxValue(), 1.0F);
+  ImGui::PlotLines(label, ring.raw(), static_cast<int>(ring.size()), static_cast<int>(ring.offset()),
+                   overlayText.c_str(), 0.0F, top, {0.0F, 44.0F * dpiScale()});
+}
+
+/// History of the per-frame numbers the app already has. The data comes from the `EventQueue<FrameStats>` the worker
+/// fills; the history lives here, so no lock is held while drawing.
+void drawPlots(ViewerControls& controls, const StatsHistory& history) {
+  if (!controls.showPlots) return;
+  placePanel(kPanelWidth, 520.0F, 1070.0F);
+  if (ImGui::Begin(kPlotsWindow, &controls.showPlots)) {
+    if (history.frameMs.empty()) {
+      ImGui::TextUnformatted("no tracked frames yet (--track)");
+    } else {
+      ImGui::Text("last %zu frames", history.frameMs.size());
+      plotSeries("keypoints", history.keypoints, 0);
+      plotSeries("stereo matches", history.stereoMatches, 0);
+      plotSeries("tracked points", history.mapMatches, 0);
+      plotSeries("inliers", history.inliers, 0);
+      plotSeries("buildFrame ms", history.buildMs, 1);
+      plotSeries("track ms", history.trackMs, 1);
+      plotSeries("frame ms", history.frameMs, 1);
+    }
+  }
+  ImGui::End();
+}
+
 constexpr const char* kPlaybackWindow = "Playback";
-constexpr float kPlaybackHeight = 130.0F;
+constexpr float kPlaybackHeight = 160.0F;
 constexpr float kMaxSpeed = 60.0F;  ///< Right end of the speed slider [frames/s]; the "unlimited" box goes beyond.
 
 /// Play / Pause, Step, speed cap and progress. Only the gate is touched: the worker does the waiting.
@@ -258,6 +291,17 @@ void drawPlayback(PlaybackGate& gate, const ViewerFrame* frame) {
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::TextUnformatted(state.finished ? "finished" : (state.playing ? "playing" : "paused"));
+
+    static int stepCount = 10;  // UI only, main thread only
+    ImGui::BeginDisabled(state.playing || state.finished);
+    ImGui::SetNextItemWidth(100.0F * dpi);
+    ImGui::InputInt("##stepCount", &stepCount, 1, 10);
+    stepCount = std::clamp(stepCount, 1, 1000);
+    ImGui::SameLine();
+    if (ImGui::Button("Step N")) {
+      for (int i = 0; i < stepCount; ++i) gate.step();
+    }
+    ImGui::EndDisabled();
 
     bool unlimited = state.speed <= 0.0;
     float speed = unlimited ? kMaxSpeed : static_cast<float>(state.speed);
@@ -280,7 +324,8 @@ void drawPlayback(PlaybackGate& gate, const ViewerFrame* frame) {
 /// While paused and with nothing new to show, the loop sleeps until an event instead of spinning.
 void runWindow(glviz::Window& window, glviz::Texture& before, glviz::Texture& after, glviz::SceneView& map,
                MapCloud& cloud, OrbitCamera& camera, ViewerControls& controls, TrajectoryView& trajectory,
-               PlaybackGate& gate, const SnapshotBuffer<ViewerFrame>& frames, EventQueue<EstimatedPose>& poses,
+               StatsHistory& history, PlaybackGate& gate, const SnapshotBuffer<ViewerFrame>& frames,
+               EventQueue<EstimatedPose>& poses, EventQueue<FrameStats>& stats,
                const SnapshotBuffer<MapSnapshot>* mapSource) {
   std::shared_ptr<const ViewerFrame> current;  // the immutable frame on screen; its textures were uploaded here
   bool firstFrame = true;
@@ -290,6 +335,7 @@ void runWindow(glviz::Window& window, glviz::Texture& before, glviz::Texture& af
     firstFrame = false;
     bool quit = false;
 
+    for (const FrameStats& f : stats.drain()) history.add(f);
     for (const EstimatedPose& p : poses.drain()) trajectory.addEstimatedPose(p.timestampNs, p.pose);
     if (auto latest = frames.latest(); latest && (!current || latest->version != current->version)) {
       current = std::move(latest);
@@ -311,6 +357,7 @@ void runWindow(glviz::Window& window, glviz::Texture& before, glviz::Texture& af
         ImGui::Checkbox("Matches", &controls.matches);
         ImGui::Checkbox("Map points", &controls.mapPoints);
       }
+      ImGui::Checkbox("Plots", &controls.showPlots);
       ImGui::Checkbox("Follow camera", &controls.followCamera);
       if (ImGui::Button("Top view")) camera.topView();
       if (ImGui::Button("Reset view")) camera.reset();
@@ -345,6 +392,7 @@ void runWindow(glviz::Window& window, glviz::Texture& before, glviz::Texture& af
     const std::shared_ptr<const MapSnapshot> snapshot = mapSource != nullptr ? mapSource->latest() : nullptr;
     drawMap(map, camera, controls, cloud, overlay, snapshot.get(), trajectory);
     drawMapOptions(controls, cloud, map.uploadCount(), snapshot.get(), trajectory);
+    drawPlots(controls, history);
     drawPlayback(gate, frame);
 
     window.endFrame();
@@ -365,8 +413,10 @@ std::expected<std::unique_ptr<Viewer>, std::string> Viewer::create(const std::st
   return std::unique_ptr<Viewer>(new Viewer(std::move(*window), lineStep));
 }
 
-void Viewer::run(PlaybackGate& gate, const SnapshotBuffer<ViewerFrame>& frames, EventQueue<EstimatedPose>& poses) {
-  runWindow(window_, before_, after_, map_, cloud_, camera_, controls_, trajectory_, gate, frames, poses, mapSource_);
+void Viewer::run(PlaybackGate& gate, const SnapshotBuffer<ViewerFrame>& frames, EventQueue<EstimatedPose>& poses,
+                 EventQueue<FrameStats>& stats) {
+  runWindow(window_, before_, after_, map_, cloud_, camera_, controls_, trajectory_, history_, gate, frames, poses,
+            stats, mapSource_);
 }
 
 }  // namespace orb::viewer

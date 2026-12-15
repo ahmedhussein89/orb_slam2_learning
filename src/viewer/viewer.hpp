@@ -7,6 +7,7 @@
 #include "viewer/map_lines.hpp"
 #include "viewer/orbit_camera.hpp"
 #include "viewer/overlay.hpp"
+#include "viewer/stats_history.hpp"
 #include "viewer/trajectory.hpp"
 #include "viewer/viewer_frame.hpp"
 
@@ -32,6 +33,7 @@ struct ViewerControls final {
   bool matches = true;
   bool mapPoints = true;
   bool followCamera = false;
+  bool showPlots = true;  ///< The "Stats plots" panel.
   bool estimatedTrajectory = true;
   bool groundTruthTrajectory = true;
   MapColorMode mapColorMode = MapColorMode::all;
@@ -64,9 +66,11 @@ class Viewer final {
   /// only here). Returns when the user quits (Esc, the Quit button or closing the window).
   ///  - `frames`: the newest frame the worker published. Textures are uploaded here, from the immutable copy.
   ///  - `poses`: tracked poses, drained once per UI frame into the trajectory view.
+  ///  - `stats`: one entry per tracked frame (none lost), drained once per UI frame into the plot history.
   ///  - `gate`: the Playback panel and the P / Space keys drive it; the worker waits on it.
   /// The worker thread must not call anything else of the Viewer. Nothing is held locked while drawing.
-  void run(PlaybackGate& gate, const SnapshotBuffer<ViewerFrame>& frames, EventQueue<EstimatedPose>& poses);
+  void run(PlaybackGate& gate, const SnapshotBuffer<ViewerFrame>& frames, EventQueue<EstimatedPose>& poses,
+           EventQueue<FrameStats>& stats);
 
   /// Where the Map panel reads keyframes and edges from (not owned, must outlive the Viewer; null = none). The viewer
   /// takes the newest snapshot once per frame and holds no lock while drawing. No snapshot: no frustums or edges.
@@ -93,6 +97,7 @@ class Viewer final {
   OrbitCamera camera_;
   ViewerControls controls_;
   TrajectoryView trajectory_;
+  StatsHistory history_;
   const SnapshotBuffer<MapSnapshot>* mapSource_ = nullptr;
 };
 
