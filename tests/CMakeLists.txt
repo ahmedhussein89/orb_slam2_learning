@@ -8,6 +8,7 @@ add_executable(orb_slam2_tests
   frame_test.cpp
   image_pyramid_test.cpp
   orientation_test.cpp
+  playback_gate_test.cpp
   pose_optimizer_test.cpp
   projection_matching_test.cpp
   quadtree_test.cpp
@@ -20,6 +21,7 @@ add_executable(orb_slam2_tests
   stereo_camera_test.cpp
   stereo_matching_test.cpp
   stereo_rectifier_test.cpp
+  thread_handoff_test.cpp
   tracker_test.cpp
 )
 target_link_libraries(orb_slam2_tests PRIVATE
