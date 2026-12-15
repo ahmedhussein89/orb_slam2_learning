@@ -43,7 +43,7 @@ Model and effort per task are suggestions from the planning pass. Keep them unle
 
 **Current usage**: `stereo_euroc --show` runs the viewer inline and blocks the frame loop. `src/viewer` now holds the viewer code: `viewer.cpp`, `overlay.cpp` (trackers and stats), `orbit_camera.cpp` (P4), `map_lines.cpp` (frustum and edge builders, P6 and P7), and a Map panel with a map point cloud and Map options (fd6c883).
 
-**Missing pieces**: no threaded mode yet (P2), no snapshot filling from `Map` (P1, [YOU]), and no live ATE or trajectory-vs-ground-truth drawing (P8).
+**Missing pieces**: no snapshot filling from `Map` (P1, [YOU]), and no live ATE or trajectory-vs-ground-truth drawing (P8).
 
 **Phase 4 data that exists but is not shown**:
 
@@ -253,6 +253,10 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
     - Pause, step and speed go through a gate in the app, built from `condition_variable` and `stop_token`. Never put this inside SLAM code.
     - Closing the window stops the worker cleanly.
   - Done when: TSan is clean. Poses are identical with the viewer on and off in single-thread mode.
+  - Status note (AGENT, implemented, not ticked): `--show` now runs the frame loop on a `std::jthread` (`runShown` in `src/app/main.cpp`) and the window on the main thread. `PlaybackGate` (`src/core/playback_gate.hpp`, GL-free) gives play/pause/step/speed with a `condition_variable_any` + `stop_token`: paused blocks without spinning, closing the window requests a stop and joins. Frames (pixels and overlay by value, `ViewerFrame`) go through `SnapshotBuffer<ViewerFrame>`, poses through the lossless `EventQueue<EstimatedPose>` (`src/core/event_queue.hpp`). The window starts paused with frame 0 shown; Playback panel (Play/Pause, Step, speed in fps or unlimited) plus P / Space. Without `--show` the plain single-thread loop is unchanged (`--track` TUM output byte-identical to before on 40 frames of V1_01_easy).
+  - Decision taken: the old inline blocking `--show` loop (the plan's "keep inline as the default for --show") is gone: `--show` is always threaded; tracking itself is still single-threaded, so poses do not depend on the viewer.
+  - Verified: 17 new unit tests (`playback_gate_test`, `thread_handoff_test`) pass under `gcc-debug-viewer` and are TSan clean under `clang-tsan` (20 repeats). `--show --track` run under Xvfb with synthetic key presses: Space steps exactly one frame, P plays on, Esc while paused and while playing exits cleanly, the 6-frame trajectory equals the first 6 lines of the no-viewer run.
+  - Caveats: no TSan run of the app with the viewer (the TSan presets have no viewer; GL under TSan was not tried). `linux-tsan` (GCC) still does not build (Ceres/Eigen `-Werror=null-dereference`), so `clang-tsan` was used; other `clang-tsan` tests fail on OpenCV's own thread pool (unrelated). The Playback panel layout and speed slider were not looked at in a real window. The window stays open after the last frame ("finished") until the user quits. A failed worker (I/O error) is logged but the window also stays open until closed. Per-frame overlay copy includes the whole map and trajectory: cheap now, revisit for P5 sizes.
   - Model and effort: sonnet, high (escalate to opus only after two failures or with the user's OK).
   - Dependencies: P1. Phase 7 for the map lock.
 

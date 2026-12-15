@@ -32,7 +32,7 @@ Plan tick state:
 - M6: local tests pass under xvfb. Its done-when also needs the M5 CI job, so it is unticked for now.
 - M1 (submodule): registered and pushed. No fresh-clone check has been done, so it stays unticked. A CI run with `submodules: true` would count as a fresh checkout once M5 is green.
 - Done since the last check: P3 (RAII wrappers and SceneView, xvfb test), P4 (OrbitCamera, Map panel), the glviz version-gated point upload, keyframe frustum and edge builders (`src/viewer/map_lines.cpp`), map point colouring, and the map point cloud with a Map options panel (fd6c883).
-- Not started: P2 (threading gate). Partly done: P5 (version-gated upload done, capacity check and 50k fps timing not done), P6 (frustum builder and tests exist, app wiring not verified), P7 (edge builder with minWeight exists, no weight slider), P8 (loader and ATE math done, drawing and live ATE not started), P9 (stats text only), P10 (not started).
+- P2 (threading gate) is implemented but unticked (TSan of the app with the viewer not run, see the plan note). Partly done: P5 (version-gated upload done, capacity check and 50k fps timing not done), P6 (frustum builder and tests exist, app wiring not verified), P7 (edge builder with minWeight exists, no weight slider), P8 (loader and ATE math done, drawing and live ATE not started), P9 (stats text only), P10 (not started).
 - Remaining work, in order:
   1. Finish P5: capacity check, and 50k points at 60 fps (or Tracy timing).
   2. Wire P6 and P7 into the app, and add the weight slider.

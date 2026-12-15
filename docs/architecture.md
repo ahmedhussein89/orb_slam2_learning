@@ -327,6 +327,10 @@ Edges use snapshot-local indices (position in `keyFramePoses`), not slot IDs, be
 
 The viewer never touches live map objects.
 
+### Viewer thread and playback gate
+
+With `--show` the window (GLFW, GL) lives on the main thread and the frame loop runs on a `std::jthread`. The worker waits on a `PlaybackGate` (`core/playback_gate.hpp`: run/pause/step/speed over a `condition_variable_any` and a `stop_token`) between frames; the UI only calls the gate. Per-frame data crosses as immutable values: `SnapshotBuffer<ViewerFrame>` for the latest frame, `EventQueue<EstimatedPose>` for poses that must not be dropped. GL textures are filled on the main thread only. The gate lives in the app loop, never inside SLAM code.
+
 ### Single-thread deterministic mode
 
 Kept as an option from day one. Same code, same kernels: the workers' step functions are called inline after each frame instead of on their own threads. With fixed RANSAC seeds, the same input gives the same output.
