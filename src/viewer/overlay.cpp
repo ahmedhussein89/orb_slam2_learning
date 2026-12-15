@@ -14,6 +14,11 @@ Rgb depthColor(float depth, float maxDepth) {
           static_cast<std::uint8_t>(std::lround(255.0F * t))};
 }
 
+Rgb mapPointColor(MapColorMode mode, bool inView) {
+  if (mode == MapColorMode::local) return inView ? Rgb{0, 220, 255} : Rgb{70, 70, 80};
+  return {200, 200, 200};
+}
+
 std::optional<OverlayPoint> projectToImage(double x, double y, double z, double fx, double fy, double cx, double cy,
                                            int width, int height) {
   if (z <= 0.0) return std::nullopt;

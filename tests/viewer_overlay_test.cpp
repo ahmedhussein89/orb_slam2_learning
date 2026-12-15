@@ -58,5 +58,11 @@ TEST(ViewerOverlay, FitTopDownDegenerate) {
   EXPECT_FLOAT_EQ(line.screenY(1.0), 10.0F);
 }
 
+TEST(MapPointColor, AllIgnoresVisibilityLocalHighlightsInView) {
+  EXPECT_EQ(mapPointColor(MapColorMode::all, true), mapPointColor(MapColorMode::all, false));
+  EXPECT_NE(mapPointColor(MapColorMode::local, true), mapPointColor(MapColorMode::local, false));
+  EXPECT_EQ(mapPointColor(MapColorMode::local, true), (Rgb{0, 220, 255}));
+}
+
 }  // namespace
 }  // namespace orb::viewer
