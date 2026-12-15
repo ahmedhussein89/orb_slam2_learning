@@ -322,8 +322,8 @@ TEST(GlvizSceneView, PointBufferDoublesAndStillRendersAfterGrowth) {
   EXPECT_TRUE(fixture.messages.empty()) << fixture.messages.front();
 }
 
-// Not a pass/fail timing (llvmpipe, Debug builds check GL errors): prints the CPU time of 50k points per frame with a
-// re-upload every frame versus the persistent buffer (same version).
+// Prints (and only loosely bounds, llvmpipe and Debug builds check GL errors) the CPU time of 50k points per frame with
+// a re-upload every frame versus the persistent buffer (same version).
 TEST(GlvizSceneView, Prints50kPointTimings) {
   Fixture fixture;
   auto window = glviz::Window::create(fixture.options());
@@ -349,8 +349,10 @@ TEST(GlvizSceneView, Prints50kPointTimings) {
     const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
     std::vector<std::uint8_t> image;
     ASSERT_TRUE(view.readPixels(image));  // forces the GPU work to finish
-    std::cout << "50k points, " << (bumpVersion ? "upload every frame" : "persistent buffer") << ": "
-              << elapsed.count() / kFrames << " ms/frame (render call, CPU)\n";
+    const double perFrame = elapsed.count() / kFrames;
+    std::cout << "50k points, " << (bumpVersion ? "upload every frame" : "persistent buffer") << ": " << perFrame
+              << " ms/frame (render call, CPU)\n";
+    EXPECT_LT(perFrame, 250.0) << "generous bound: even software GL renders 50k points far faster than this";
   };
   scene.pointsVersion = 1;
   run(false);
