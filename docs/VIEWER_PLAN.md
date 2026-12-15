@@ -345,7 +345,11 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Dependencies: P2.
 
 - [ ] **P10. Rectified image with keypoints and matches in threaded mode** `[ENHANCE]` · owner: YOU or AGENT
-  - Not started. Depends on P2 and P1.
+  - Status: not ticked. Verified so far (AGENT part, no Q7/P1 work):
+    - The M2 thread assert (`Texture::upload`, debug only) does not fire in threaded `--show`: `gcc-debug-viewer` build of `stereo_euroc --track --show --max-frames 12` under `xvfb-run`, keys injected with XTest (P to play, then `Escape`; note the keysym is `Escape`), all 12 frames tracked, clean exit, no assertion in the log.
+    - `GlvizWindowDeathTest.TextureUploadOffTheWindowThreadAsserts` (`tests/glviz_window_test.cpp`, needs a display, debug only) proves the assert does fire for an upload from another thread; `TextureUploadOnTheWindowThreadWorks` is the positive control.
+    - `tests/viewer_frame_test.cpp` (GL-free): the `ViewerFrame` overlay (keypoints, `uRight`/depth matches, map-point overlay, map, trajectory, stats) is a deep copy of the source `TrackingOverlay`, unchanged after the source is mutated, and survives `SnapshotBuffer` publication from another thread.
+  - Still blocking: (1) the per-keypoint inlier flags of Q7 (needs `TrackingResult` inlier keypoint indices, a [YOU] change in `src/tracking`); (2) P1 (the `MapSnapshot` fill from `Map`, [YOU]); (3) the done-when "overlay matches the inline `--show` overlay on the same frame" was not compared by eye or by image, only the data hand-off is tested.
   - Files: viewer code.
   - What and why: Q7 driven from `FrameSnapshot`. Image bytes are copied on the SLAM side. The `Texture` upload happens only on the viewer thread.
   - Done when: with the viewer in threaded mode, the overlay matches the inline `--show` overlay on the same frame, and the Texture upload happens only on the viewer thread (assert from M2 does not fire).
