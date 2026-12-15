@@ -314,7 +314,9 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Dependencies: P6. Phase 6 covisibility.
 
 - [ ] **P8. Trajectory versus ground truth** `[ENHANCE]` · owner: loader AGENT, view YOU or AGENT
-  - Loader and math done (src/io/euroc_groundtruth: CSV loader, camToBodyPose, computeAte matching tools/eval/ate.py on a synthetic fixture). Still open: drawing both polylines and the live ATE readout in the viewer (needs P5), and a check against a real EuRoC run.
+  - Loader and math done (src/io/euroc_groundtruth: CSV loader, camToBodyPose, computeAte matching tools/eval/ate.py on a synthetic fixture).
+  - Viewer part implemented, not ticked: `src/viewer/trajectory.*` (GL-free `TrajectoryView`: incremental estimated and ground-truth polylines, ATE recomputed every max(10, n/64) poses), two checkboxes and an ATE line in the Map options panel, `Viewer::setGroundTruth` / `addEstimatedPose`, and `stereo_euroc --show --track` loads `mav0/state_groundtruth_estimate0/data.csv` plus `cam0/sensor.yaml` and feeds each tracked pose. 8 unit tests on synthetic data (rigid offset gives ATE 0, known noise gives known ATE, short or unmatched input gives "n/a", polylines coincide for an exact estimate, rate limit).
+  - Caveats: not run in a real window and not checked against a real EuRoC run, so the 1% done-when against `tools/eval/ate.py` is unverified. The ground-truth polyline is aligned for display on the first matched pose only (it drifts away from the ATE's full SE3 alignment). `viewer` now links `orb_slam2::io` (OpenCV core).
   - Files: `src/io/euroc_groundtruth.{hpp,cpp}`, tests.
   - What and why:
     - A C++ loader for `state_groundtruth_estimate0/data.csv`. It returns `std::expected`.
