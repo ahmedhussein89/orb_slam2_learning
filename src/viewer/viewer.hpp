@@ -1,11 +1,14 @@
 #pragma once
 
+#include "core/event_queue.hpp"
+#include "core/playback_gate.hpp"
 #include "core/snapshot.hpp"
 #include "core/snapshot_buffer.hpp"
 #include "viewer/map_lines.hpp"
 #include "viewer/orbit_camera.hpp"
 #include "viewer/overlay.hpp"
 #include "viewer/trajectory.hpp"
+#include "viewer/viewer_frame.hpp"
 
 #include <glviz/scene_view.hpp>
 #include <glviz/texture.hpp>
@@ -23,7 +26,6 @@ namespace orb::viewer {
 
 /// Viewer state that lives across frames.
 struct ViewerControls final {
-  bool playing = false;
   bool rowLines = true;
   int lineStep = 20;
   bool keypoints = true;
@@ -58,24 +60,21 @@ class Viewer final {
   [[nodiscard]] static std::expected<std::unique_ptr<Viewer>, std::string> create(const std::string& layoutPath,
                                                                                   int lineStep);
 
-  /// Shows one frame: the raw and the rectified pair, each left | right side by side.
-  /// `overlay` (optional) adds the tracking view: keypoints, matches, map points, stats and the top-down trajectory.
-  /// Returns false when the user quits.
-  [[nodiscard]] bool show(const glviz::ImageView& before, const glviz::ImageView& after, std::size_t index,
-                          std::size_t count, std::int64_t timestampNs, const TrackingOverlay* overlay = nullptr);
+  /// Runs the window loop on the calling thread, which must be the one that called `create` (GLFW and GL are used
+  /// only here). Returns when the user quits (Esc, the Quit button or closing the window).
+  ///  - `frames`: the newest frame the worker published. Textures are uploaded here, from the immutable copy.
+  ///  - `poses`: tracked poses, drained once per UI frame into the trajectory view.
+  ///  - `gate`: the Playback panel and the P / Space keys drive it; the worker waits on it.
+  /// The worker thread must not call anything else of the Viewer. Nothing is held locked while drawing.
+  void run(PlaybackGate& gate, const SnapshotBuffer<ViewerFrame>& frames, EventQueue<EstimatedPose>& poses);
 
   /// Where the Map panel reads keyframes and edges from (not owned, must outlive the Viewer; null = none). The viewer
   /// takes the newest snapshot once per frame and holds no lock while drawing. No snapshot: no frustums or edges.
   void setMapSource(const SnapshotBuffer<MapSnapshot>* source) { mapSource_ = source; }
 
-  /// Ground truth (sorted by time) and T_BS of cam0 for the trajectory polylines and the live ATE.
+  /// Ground truth (sorted by time) and T_BS of cam0 for the trajectory polylines and the live ATE. Call before `run`.
   void setGroundTruth(std::vector<GroundTruthSample> groundTruth, const Sophus::SE3d& T_BS) {
     trajectory_.setGroundTruth(std::move(groundTruth), T_BS);
-  }
-
-  /// Adds one tracked camera pose T_W_C (cam0 frame, nanoseconds) to the estimated polyline and the ATE.
-  void addEstimatedPose(std::int64_t timestampNs, const Sophus::SE3d& T_W_C) {
-    trajectory_.addEstimatedPose(timestampNs, T_W_C);
   }
 
   [[nodiscard]] const TrajectoryView& trajectory() const { return trajectory_; }

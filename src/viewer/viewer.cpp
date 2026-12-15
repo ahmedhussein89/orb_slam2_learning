@@ -236,26 +236,75 @@ void drawMap(glviz::SceneView& view, OrbitCamera& camera, const ViewerControls& 
   if (info.hovered) camera.zoom(io.MouseWheel);
 }
 
-/// Shows the raw pair (before) and the rectified pair (after) and renders until the user steps on.
-/// Space: next frame, P: play/pause, Esc or closing the window: quit (returns false).
-/// The keys are ignored while a widget wants the keyboard (a focused slider or text field). Space and P ignore key
-/// repeat (holding them down must not skip frames or flip play/pause); Esc is a one-shot as well.
-bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const glviz::Texture& after,
-                     glviz::SceneView& map, MapCloud& cloud, OrbitCamera& camera, ViewerControls& controls,
-                     const TrajectoryView& trajectory, std::size_t index, std::size_t count, std::int64_t timestampNs,
-                     const TrackingOverlay* overlay, const SnapshotBuffer<MapSnapshot>* mapSource) {
+constexpr const char* kPlaybackWindow = "Playback";
+constexpr float kPlaybackHeight = 130.0F;
+constexpr float kMaxSpeed = 60.0F;  ///< Right end of the speed slider [frames/s]; the "unlimited" box goes beyond.
+
+/// Play / Pause, Step, speed cap and progress. Only the gate is touched: the worker does the waiting.
+/// Bottom left of the main viewport on first use (the other panels are at the top right).
+void drawPlayback(PlaybackGate& gate, const ViewerFrame* frame) {
+  const ImGuiViewport* viewport = ImGui::GetMainViewport();
+  const float dpi = dpiScale();
+  ImGui::SetNextWindowPos({viewport->WorkPos.x + kPanelMargin * dpi,
+                           viewport->WorkPos.y + viewport->WorkSize.y - (kPlaybackHeight + kPanelMargin) * dpi},
+                          ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize({kPanelWidth * dpi, kPlaybackHeight * dpi}, ImGuiCond_FirstUseEver);
+  if (ImGui::Begin(kPlaybackWindow)) {
+    const PlaybackGate::State state = gate.state();
+    if (ImGui::Button(state.playing ? "Pause (P)" : "Play (P)")) gate.toggle();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(state.playing || state.finished);
+    if (ImGui::Button("Step (Space)")) gate.step();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::TextUnformatted(state.finished ? "finished" : (state.playing ? "playing" : "paused"));
+
+    bool unlimited = state.speed <= 0.0;
+    float speed = unlimited ? kMaxSpeed : static_cast<float>(state.speed);
+    ImGui::BeginDisabled(unlimited);
+    const bool speedChanged = ImGui::SliderFloat("speed [fps]", &speed, 0.5F, kMaxSpeed, "%.1f");
+    ImGui::EndDisabled();
+    const bool unlimitedChanged = ImGui::Checkbox("unlimited", &unlimited);
+    if (speedChanged || unlimitedChanged) gate.setSpeed(unlimited ? 0.0 : static_cast<double>(speed));
+
+    if (frame != nullptr) {
+      ImGui::Text("frame %zu / %zu   t = %lld ns", frame->index + 1, frame->count,
+                  static_cast<long long>(frame->timestampNs));
+    }
+  }
+  ImGui::End();
+}
+
+/// Window loop (main thread). Space: step, P: play/pause, Esc or closing the window: quit.
+/// The keys are ignored while a widget wants the keyboard (a focused slider or text field) and ignore key repeat.
+/// While paused and with nothing new to show, the loop sleeps until an event instead of spinning.
+void runWindow(glviz::Window& window, glviz::Texture& before, glviz::Texture& after, glviz::SceneView& map,
+               MapCloud& cloud, OrbitCamera& camera, ViewerControls& controls, TrajectoryView& trajectory,
+               PlaybackGate& gate, const SnapshotBuffer<ViewerFrame>& frames, EventQueue<EstimatedPose>& poses,
+               const SnapshotBuffer<MapSnapshot>* mapSource) {
+  std::shared_ptr<const ViewerFrame> current;  // the immutable frame on screen; its textures were uploaded here
   bool firstFrame = true;
-  // Paused: sleep until an event instead of spinning (but not before the first frame of this call).
-  while (window.beginFrame(!controls.playing && !firstFrame)) {
+  for (;;) {
+    const bool idle = !gate.state().playing && frames.version() == (current ? current->version : 0) && !firstFrame;
+    if (!window.beginFrame(idle)) break;
     firstFrame = false;
-    bool next = controls.playing;
     bool quit = false;
 
+    for (const EstimatedPose& p : poses.drain()) trajectory.addEstimatedPose(p.timestampNs, p.pose);
+    if (auto latest = frames.latest(); latest && (!current || latest->version != current->version)) {
+      current = std::move(latest);
+      upload(before, current->before.view());
+      upload(after, current->after.view());
+    }
+    const ViewerFrame* frame = current.get();
+    const TrackingOverlay* overlay = frame != nullptr && frame->overlay ? &*frame->overlay : nullptr;
+
     if (ImGui::BeginMainMenuBar()) {
-      ImGui::TextUnformatted(std::format("frame {} / {}   t = {} ns", index + 1, count, timestampNs).c_str());
-      ImGui::Separator();
-      if (ImGui::Button(controls.playing ? "Pause (P)" : "Play (P)")) controls.playing = !controls.playing;
-      if (ImGui::Button("Next (Space)")) next = true;
+      if (frame != nullptr) {
+        ImGui::TextUnformatted(
+            std::format("frame {} / {}   t = {} ns", frame->index + 1, frame->count, frame->timestampNs).c_str());
+        ImGui::Separator();
+      }
       ImGui::Checkbox("Row lines", &controls.rowLines);
       if (overlay != nullptr) {
         ImGui::Checkbox("Keypoints", &controls.keypoints);
@@ -272,19 +321,21 @@ bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const 
       ImGui::EndMainMenuBar();
     }
     if (!ImGui::GetIO().WantCaptureKeyboard) {
-      if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) next = true;
-      if (ImGui::IsKeyPressed(ImGuiKey_P, false)) controls.playing = !controls.playing;
+      if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) gate.step();
+      if (ImGui::IsKeyPressed(ImGuiKey_P, false)) gate.toggle();
       if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) quit = true;
     }
 
     const glviz::ImageOptions options{.rowLineStep = controls.rowLines ? controls.lineStep : 0};
     if (ImGui::Begin(kBeforeWindow)) {
-      glviz::image(before, options);
+      if (!before.empty()) glviz::image(before, options);
     }
     ImGui::End();
     if (ImGui::Begin(kAfterWindow)) {
-      const glviz::ImageTransform t = glviz::image(after, options);
-      if (overlay != nullptr && t.valid) drawImageOverlay(t, after.width(), *overlay, controls);
+      if (!after.empty()) {
+        const glviz::ImageTransform t = glviz::image(after, options);
+        if (overlay != nullptr && t.valid) drawImageOverlay(t, after.width(), *overlay, controls);
+      }
     }
     ImGui::End();
     if (overlay != nullptr) {
@@ -294,12 +345,11 @@ bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const 
     const std::shared_ptr<const MapSnapshot> snapshot = mapSource != nullptr ? mapSource->latest() : nullptr;
     drawMap(map, camera, controls, cloud, overlay, snapshot.get(), trajectory);
     drawMapOptions(controls, cloud, map.uploadCount(), snapshot.get(), trajectory);
+    drawPlayback(gate, frame);
 
     window.endFrame();
-    if (quit) return false;
-    if (next) return true;
+    if (quit) break;
   }
-  return false;
 }
 
 }  // namespace
@@ -315,10 +365,8 @@ std::expected<std::unique_ptr<Viewer>, std::string> Viewer::create(const std::st
   return std::unique_ptr<Viewer>(new Viewer(std::move(*window), lineStep));
 }
 
-bool Viewer::show(const glviz::ImageView& before, const glviz::ImageView& after, std::size_t index, std::size_t count,
-                  std::int64_t timestampNs, const TrackingOverlay* overlay) {
-  return showBeforeAfter(window_, upload(before_, before), upload(after_, after), map_, cloud_, camera_, controls_,
-                         trajectory_, index, count, timestampNs, overlay, mapSource_);
+void Viewer::run(PlaybackGate& gate, const SnapshotBuffer<ViewerFrame>& frames, EventQueue<EstimatedPose>& poses) {
+  runWindow(window_, before_, after_, map_, cloud_, camera_, controls_, trajectory_, gate, frames, poses, mapSource_);
 }
 
 }  // namespace orb::viewer
