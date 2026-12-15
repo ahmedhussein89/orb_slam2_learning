@@ -7,7 +7,6 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
-#include <cstdint>
 #include <optional>
 #include <thread>
 
@@ -24,7 +23,7 @@ TrackingOverlay makeOverlay(float seed) {
                            .depth = i % 2 == 0 ? 1.0F + f : -1.0F});
     o.mapPoints.push_back({.u = seed * 2.0F + f, .v = f});
     o.map.push_back({.x = seed, .y = f, .z = -f, .inView = i % 3 == 0});
-    o.trajectory.push_back({.x = seed + f, .z = static_cast<double>(i) * 0.5});
+    o.trajectory.push_back({.x = static_cast<double>(seed + f), .z = static_cast<double>(i) * 0.5});
   }
   o.mapVersion = 7;
   o.inViewVersion = 3;
