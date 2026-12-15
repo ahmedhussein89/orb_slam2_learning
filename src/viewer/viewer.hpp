@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace orb::viewer {
 
@@ -25,6 +26,21 @@ struct ViewerControls final {
   bool matches = true;
   bool mapPoints = true;
   bool followCamera = false;
+  MapColorMode mapColorMode = MapColorMode::all;
+  float mapPointSize = 2.0F;  ///< In pixels at 100 % DPI scale.
+};
+
+/// The map points as GPU vertices, rebuilt only when the overlay versions or the colour mode change; plus the CPU time
+/// of the last map panel frame (for the Map options panel).
+struct MapCloud final {
+  std::vector<glviz::ColorVertex> vertices;
+  std::uint64_t version = 0;  ///< Passed to glviz as `pointsVersion`: grows with every rebuild.
+  std::uint64_t builtMapVersion = 0;
+  std::uint64_t builtInViewVersion = 0;
+  MapColorMode builtMode = MapColorMode::all;
+  double colorMs = 0.0;  ///< Last rebuild (0 when the frame needed none).
+  double drawMs = 0.0;   ///< Whole map panel: rebuild, upload (when needed) and render.
+  double smoothDrawMs = 0.0;
 };
 
 /// The window, its textures and the controls. The window is declared first so that it is destroyed last:
@@ -50,6 +66,7 @@ class Viewer final {
   glviz::Texture before_;
   glviz::Texture after_;
   glviz::SceneView map_;
+  MapCloud cloud_;
   OrbitCamera camera_;
   ViewerControls controls_;
 };

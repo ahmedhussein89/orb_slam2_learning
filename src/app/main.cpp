@@ -69,17 +69,39 @@ class ShowWindow final {
                              .uRight = frame.uRight[k],
                              .depth = frame.depth[k]});
     }
-    o.mapPoints.clear();
-    if (result.state == orb::TrackingState::ok) {  // `tcw` is stale otherwise
-      const orb::StereoCamera& cam = frame.camera;
-      for (const Eigen::Vector3d& pointW : map.positions) {
-        const Eigen::Vector3d pc = result.tcw * pointW;
-        if (const auto p = orb::viewer::projectToImage(pc.x(), pc.y(), pc.z(), cam.fx, cam.fy, cam.cx, cam.cy,
-                                                       imageSize.width, imageSize.height)) {
-          o.mapPoints.push_back(*p);
-        }
+    // VoMap has no version, but its points never move: they are only appended (new) and removed (old), so the size
+    // plus the first and the last position change whenever the map does (an add + remove of equal count changes the
+    // last point). The positions are copied only then; the in-view flags follow every frame.
+    const MapSignature signature{.size = map.size(),
+                                 .first = map.empty() ? Eigen::Vector3d::Zero().eval() : map.positions.front(),
+                                 .last = map.empty() ? Eigen::Vector3d::Zero().eval() : map.positions.back()};
+    const bool mapChanged = o.mapVersion == 0 || !(signature == mapSignature_);
+    if (mapChanged) {
+      mapSignature_ = signature;
+      ++o.mapVersion;
+      o.map.resize(map.size());
+      for (std::size_t i = 0; i < map.size(); ++i) {
+        o.map[i] = {.x = static_cast<float>(map.positions[i].x()),
+                    .y = static_cast<float>(map.positions[i].y()),
+                    .z = static_cast<float>(map.positions[i].z())};
       }
     }
+    bool inViewChanged = mapChanged;
+    o.mapPoints.clear();
+    const bool tracked = result.state == orb::TrackingState::ok;  // `tcw` is stale otherwise
+    const orb::StereoCamera& cam = frame.camera;
+    for (std::size_t i = 0; i < map.size(); ++i) {
+      std::optional<orb::viewer::OverlayPoint> p;
+      if (tracked) {
+        const Eigen::Vector3d pc = result.tcw * map.positions[i];
+        p = orb::viewer::projectToImage(pc.x(), pc.y(), pc.z(), cam.fx, cam.fy, cam.cx, cam.cy, imageSize.width,
+                                        imageSize.height);
+      }
+      if (p) o.mapPoints.push_back(*p);
+      inViewChanged |= o.map[i].inView != p.has_value();
+      o.map[i].inView = p.has_value();
+    }
+    if (inViewChanged) ++o.inViewVersion;
     o.thDepth = static_cast<float>(frame.thDepth);
     o.stats = {.state = stateName(result.state),
                .keypointsLeft = static_cast<int>(frame.keypoints.size()),
@@ -109,6 +131,13 @@ class ShowWindow final {
     return "unknown";
   }
 
+  struct MapSignature {
+    std::size_t size = 0;
+    Eigen::Vector3d first = Eigen::Vector3d::Zero();
+    Eigen::Vector3d last = Eigen::Vector3d::Zero();
+    bool operator==(const MapSignature&) const = default;
+  };
+
   explicit ShowWindow(std::unique_ptr<orb::viewer::Viewer> viewer) : viewer_(std::move(viewer)) {}
 
   /// Left | right side by side, without lines (the viewer draws them as an overlay). `pair` keeps the pixels alive.
@@ -124,6 +153,7 @@ class ShowWindow final {
   std::unique_ptr<orb::viewer::Viewer> viewer_;
   cv::Mat before_;
   cv::Mat after_;
+  MapSignature mapSignature_;
   std::optional<orb::viewer::TrackingOverlay> overlay_;  ///< Set once --track feeds `setTracking`.
 };
 

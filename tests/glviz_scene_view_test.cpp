@@ -10,8 +10,11 @@
 #include <imgui.h>
 
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -230,6 +233,128 @@ TEST(GlvizSceneView, DrawsLinesAndNearerPointWins) {
   EXPECT_EQ(pixelAt(image, 32, 20), (Rgba{0, 0, 0, 255}));    // lines are 1 pixel wide
   EXPECT_EQ(pixelAt(image, 48, 48), (Rgba{0, 0, 255, 255}));  // y = 0.5 is row 48 from the bottom
   EXPECT_EQ(pixelAt(image, 0, 0), (Rgba{0, 0, 0, 255}));
+  EXPECT_TRUE(fixture.messages.empty()) << fixture.messages.front();
+}
+
+TEST(GlvizSceneView, PointsAreUploadedOnlyWhenTheVersionChanges) {
+  Fixture fixture;
+  auto window = glviz::Window::create(fixture.options());
+  GLVIZ_REQUIRE_WINDOW(window);
+
+  const std::array<glviz::ColorVertex, 1> red{{{kNdcX, kNdcY, 0.0F, 255, 0, 0, 255}}};
+  const std::array<glviz::ColorVertex, 1> blue{{{kNdcX, kNdcY, 0.0F, 0, 0, 255, 255}}};
+  glviz::Scene scene;
+  scene.background = {0.0F, 0.0F, 0.0F, 1.0F};
+  scene.points = red;
+  scene.pointsVersion = 1;
+
+  glviz::SceneView view;
+  std::vector<std::uint8_t> image;
+  ASSERT_TRUE(view.render(scene, kSize, kSize));
+  EXPECT_EQ(view.uploadCount(), 1U);
+
+  // Same version: no upload, the stored points are drawn (also when the caller passes none, or other data).
+  scene.points = blue;
+  ASSERT_TRUE(view.render(scene, kSize, kSize));
+  scene.points = {};
+  ASSERT_TRUE(view.render(scene, kSize, kSize));
+  EXPECT_EQ(view.uploadCount(), 1U);
+  ASSERT_TRUE(view.readPixels(image));
+  EXPECT_EQ(pixelAt(image, 48, 16), (Rgba{255, 0, 0, 255}));
+
+  scene.points = blue;
+  scene.pointsVersion = 2;
+  ASSERT_TRUE(view.render(scene, kSize, kSize));
+  EXPECT_EQ(view.uploadCount(), 2U);
+  ASSERT_TRUE(view.readPixels(image));
+  EXPECT_EQ(pixelAt(image, 48, 16), (Rgba{0, 0, 255, 255}));
+
+  // Version 0 is not persistent: uploaded on every call.
+  scene.pointsVersion = 0;
+  ASSERT_TRUE(view.render(scene, kSize, kSize));
+  ASSERT_TRUE(view.render(scene, kSize, kSize));
+  EXPECT_EQ(view.uploadCount(), 4U);
+  EXPECT_TRUE(fixture.messages.empty()) << fixture.messages.front();
+}
+
+TEST(GlvizSceneView, PointBufferDoublesAndStillRendersAfterGrowth) {
+  Fixture fixture;
+  auto window = glviz::Window::create(fixture.options());
+  GLVIZ_REQUIRE_WINDOW(window);
+
+  glviz::SceneView view;
+  glviz::Scene scene;
+  scene.background = {0.0F, 0.0F, 0.0F, 1.0F};
+  scene.pointSize = 1.0F;
+
+  // `count` points far outside the view (clipped) and one visible point last.
+  const auto makePoints = [](std::size_t count, std::uint8_t green) {
+    std::vector<glviz::ColorVertex> points(count, glviz::ColorVertex{5.0F, 5.0F, 0.0F, 1, 1, 1, 255});
+    points.back() = {kNdcX, kNdcY, 0.0F, 0, green, 0, 255};
+    return points;
+  };
+
+  std::vector<std::uint8_t> image;
+  std::size_t previous = 0;
+  std::uint64_t version = 0;
+  for (const std::size_t count : {std::size_t{10}, std::size_t{1000}, std::size_t{1025}, std::size_t{5000}}) {
+    const auto points = makePoints(count, 200);
+    scene.points = points;
+    scene.pointsVersion = ++version;
+    ASSERT_TRUE(view.render(scene, kSize, kSize));
+    EXPECT_GE(view.pointCapacity(), count);
+    EXPECT_GE(view.pointCapacity(), previous);  // never shrinks
+    EXPECT_EQ(view.pointCapacity() & (view.pointCapacity() - 1), 0U) << "a power of two (doubling)";
+    previous = view.pointCapacity();
+    ASSERT_TRUE(view.readPixels(image));
+    EXPECT_EQ(pixelAt(image, 48, 16), (Rgba{0, 200, 0, 255})) << count << " points";
+  }
+  EXPECT_EQ(view.pointCapacity(), 8192U);
+
+  // A smaller upload keeps the capacity.
+  const auto few = makePoints(3, 100);
+  scene.points = few;
+  scene.pointsVersion = ++version;
+  ASSERT_TRUE(view.render(scene, kSize, kSize));
+  EXPECT_EQ(view.pointCapacity(), 8192U);
+  ASSERT_TRUE(view.readPixels(image));
+  EXPECT_EQ(pixelAt(image, 48, 16), (Rgba{0, 100, 0, 255}));
+  EXPECT_TRUE(fixture.messages.empty()) << fixture.messages.front();
+}
+
+// Not a pass/fail timing (llvmpipe, Debug builds check GL errors): prints the CPU time of 50k points per frame with a
+// re-upload every frame versus the persistent buffer (same version).
+TEST(GlvizSceneView, Prints50kPointTimings) {
+  Fixture fixture;
+  auto window = glviz::Window::create(fixture.options());
+  GLVIZ_REQUIRE_WINDOW(window);
+
+  std::vector<glviz::ColorVertex> points(50000);
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    const auto t = static_cast<float>(i) / static_cast<float>(points.size());
+    points[i] = {2.0F * t - 1.0F, std::sin(40.0F * t) * 0.8F, 0.0F, 200, 200, 200, 255};
+  }
+  glviz::Scene scene;
+  scene.points = points;
+  glviz::SceneView view;
+  constexpr int kFrames = 50;
+  const auto run = [&](bool bumpVersion) {
+    std::uint64_t version = 1;
+    ASSERT_TRUE(view.render(scene, 512, 512));  // warm up (resources, first upload)
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < kFrames; ++i) {
+      if (bumpVersion) scene.pointsVersion = ++version;
+      ASSERT_TRUE(view.render(scene, 512, 512));
+    }
+    const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+    std::vector<std::uint8_t> image;
+    ASSERT_TRUE(view.readPixels(image));  // forces the GPU work to finish
+    std::cout << "50k points, " << (bumpVersion ? "upload every frame" : "persistent buffer") << ": "
+              << elapsed.count() / kFrames << " ms/frame (render call, CPU)\n";
+  };
+  scene.pointsVersion = 1;
+  run(false);
+  run(true);
   EXPECT_TRUE(fixture.messages.empty()) << fixture.messages.front();
 }
 

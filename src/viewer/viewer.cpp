@@ -5,7 +5,11 @@
 #include <imgui.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <format>
 #include <string_view>
 #include <utility>
@@ -104,13 +108,57 @@ void drawTrajectory(const std::vector<TopDownPoint>& trajectory) {
 }
 
 constexpr const char* kMapWindow = "Map";
+constexpr const char* kMapOptionsWindow = "Map options";
+
+double millisecondsSince(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+/// Rebuilds the GPU vertices when the map, the in-view flags (local mode only) or the mode changed.
+void updateCloud(MapCloud& cloud, const TrackingOverlay& overlay, MapColorMode mode) {
+  const std::uint64_t inViewVersion = mode == MapColorMode::local ? overlay.inViewVersion : 0;
+  cloud.colorMs = 0.0;
+  if (cloud.version != 0 && cloud.builtMapVersion == overlay.mapVersion && cloud.builtMode == mode &&
+      cloud.builtInViewVersion == inViewVersion) {
+    return;
+  }
+  const auto start = std::chrono::steady_clock::now();
+  cloud.vertices.resize(overlay.map.size());
+  for (std::size_t i = 0; i < overlay.map.size(); ++i) {
+    const OverlayMapPoint& p = overlay.map[i];
+    const Rgb c = mapPointColor(mode, p.inView);
+    cloud.vertices[i] = {p.x, p.y, p.z, c.r, c.g, c.b, 255};
+  }
+  cloud.builtMapVersion = overlay.mapVersion;
+  cloud.builtInViewVersion = inViewVersion;
+  cloud.builtMode = mode;
+  ++cloud.version;
+  cloud.colorMs = millisecondsSince(start);
+}
+
+/// Colour mode, point size and the CPU cost of the map panel.
+void drawMapOptions(ViewerControls& controls, const MapCloud& cloud, std::uint64_t uploads) {
+  placePanel(kPanelWidth, 120.0F, 836.0F);
+  if (ImGui::Begin(kMapOptionsWindow)) {
+    constexpr std::array<const char*, 2> kModes{"all", "local (in view)"};
+    int mode = static_cast<int>(controls.mapColorMode);
+    if (ImGui::Combo("colour", &mode, kModes.data(), static_cast<int>(kModes.size()))) {
+      controls.mapColorMode = static_cast<MapColorMode>(mode);
+    }
+    ImGui::SliderFloat("point size", &controls.mapPointSize, 1.0F, 8.0F, "%.1f px");
+    ImGui::Text("%zu points, %llu uploads", cloud.vertices.size(), static_cast<unsigned long long>(uploads));
+    ImGui::Text("map panel %.2f ms (avg %.2f), colour %.2f ms", cloud.drawMs, cloud.smoothDrawMs, cloud.colorMs);
+  }
+  ImGui::End();
+}
 constexpr float kMapHeight = 300.0F;
 constexpr float kAxisLength = 1.0F;
 
 /// The 3D map panel: world axes (x red, y green, z blue) and the current camera. LMB drag orbits, RMB or MMB drag
 /// pans, the wheel zooms; the mouse is read from ImGui only while the panel is hovered (or a drag started in it).
-void drawMap(glviz::SceneView& view, OrbitCamera& camera, const ViewerControls& controls,
+void drawMap(glviz::SceneView& view, OrbitCamera& camera, const ViewerControls& controls, MapCloud& cloud,
              const TrackingOverlay* overlay) {
+  const auto start = std::chrono::steady_clock::now();
   OrbitCamera::Vec3 position{0.0F, 0.0F, 0.0F};
   if (overlay != nullptr && !overlay->trajectory.empty()) {
     position = {static_cast<float>(overlay->trajectory.back().x), 0.0F,
@@ -124,16 +172,35 @@ void drawMap(glviz::SceneView& view, OrbitCamera& camera, const ViewerControls& 
                                                 {0.0F, kAxisLength, 0.0F, 60, 255, 60, 255},
                                                 {0.0F, 0.0F, 0.0F, 80, 120, 255, 255},
                                                 {0.0F, 0.0F, kAxisLength, 80, 120, 255, 255}}};
-  const std::array<glviz::ColorVertex, 1> cameraPoint{{{position[0], position[1], position[2], 255, 200, 0, 255}}};
+  // The camera is a small amber cross (lines are re-uploaded every frame; the points stay on the GPU).
+  constexpr float kCross = 0.08F;
+  const float cx = position[0];
+  const float cy = position[1];
+  const float cz = position[2];
+  const std::array<glviz::ColorVertex, 6> cameraCross{{{cx - kCross, cy, cz, 255, 200, 0, 255},
+                                                       {cx + kCross, cy, cz, 255, 200, 0, 255},
+                                                       {cx, cy - kCross, cz, 255, 200, 0, 255},
+                                                       {cx, cy + kCross, cz, 255, 200, 0, 255},
+                                                       {cx, cy, cz - kCross, 255, 200, 0, 255},
+                                                       {cx, cy, cz + kCross, 255, 200, 0, 255}}};
+  std::array<glviz::ColorVertex, 12> lines{};
+  std::ranges::copy(axes, lines.begin());
+  std::ranges::copy(cameraCross, lines.begin() + 6);
+
+  if (overlay != nullptr) updateCloud(cloud, *overlay, controls.mapColorMode);
   glviz::Scene scene;
-  scene.points = cameraPoint;
-  scene.lines = axes;
+  scene.points = cloud.vertices;
+  scene.pointsVersion = cloud.version;
+  scene.lines = lines;
   scene.view = camera.view();
-  scene.pointSize = 6.0F * dpiScale();
+  scene.pointSize = controls.mapPointSize * dpiScale();
 
   placePanel(kPanelWidth, kMapHeight, 524.0F);
   const glviz::PanelInfo info =
       view.draw(kMapWindow, scene, [](float aspect) { return OrbitCamera::projection(aspect); });
+  cloud.drawMs = millisecondsSince(start);
+  constexpr double kSmoothing = 0.1;
+  cloud.smoothDrawMs += kSmoothing * (cloud.drawMs - cloud.smoothDrawMs);
   if (!info.drawn || !(info.hovered || info.active)) return;
   const ImGuiIO& io = ImGui::GetIO();
   if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) camera.orbit(io.MouseDelta.x, io.MouseDelta.y);
@@ -148,8 +215,8 @@ void drawMap(glviz::SceneView& view, OrbitCamera& camera, const ViewerControls& 
 /// The keys are ignored while a widget wants the keyboard (a focused slider or text field). Space and P ignore key
 /// repeat (holding them down must not skip frames or flip play/pause); Esc is a one-shot as well.
 bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const glviz::Texture& after,
-                     glviz::SceneView& map, OrbitCamera& camera, ViewerControls& controls, std::size_t index,
-                     std::size_t count, std::int64_t timestampNs, const TrackingOverlay* overlay) {
+                     glviz::SceneView& map, MapCloud& cloud, OrbitCamera& camera, ViewerControls& controls,
+                     std::size_t index, std::size_t count, std::int64_t timestampNs, const TrackingOverlay* overlay) {
   bool firstFrame = true;
   // Paused: sleep until an event instead of spinning (but not before the first frame of this call).
   while (window.beginFrame(!controls.playing && !firstFrame)) {
@@ -197,7 +264,8 @@ bool showBeforeAfter(glviz::Window& window, const glviz::Texture& before, const 
       drawStats(overlay->stats);
       drawTrajectory(overlay->trajectory);
     }
-    drawMap(map, camera, controls, overlay);
+    drawMap(map, camera, controls, cloud, overlay);
+    drawMapOptions(controls, cloud, map.uploadCount());
 
     window.endFrame();
     if (quit) return false;
@@ -221,8 +289,8 @@ std::expected<std::unique_ptr<Viewer>, std::string> Viewer::create(const std::st
 
 bool Viewer::show(const glviz::ImageView& before, const glviz::ImageView& after, std::size_t index, std::size_t count,
                   std::int64_t timestampNs, const TrackingOverlay* overlay) {
-  return showBeforeAfter(window_, upload(before_, before), upload(after_, after), map_, camera_, controls_, index,
-                         count, timestampNs, overlay);
+  return showBeforeAfter(window_, upload(before_, before), upload(after_, after), map_, cloud_, camera_, controls_,
+                         index, count, timestampNs, overlay);
 }
 
 }  // namespace orb::viewer
