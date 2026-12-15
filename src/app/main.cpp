@@ -1,6 +1,8 @@
 #include "core/config.hpp"
+#include "core/sensor_config.hpp"
 #include "features/orb_extractor.hpp"
 #include "io/depth_overlay.hpp"
+#include "io/euroc_groundtruth.hpp"
 #include "io/euroc_loader.hpp"
 #include "io/stereo_rectifier.hpp"
 #include "io/tum_writer.hpp"
@@ -54,6 +56,15 @@ class ShowWindow final {
                           std::size_t count, std::int64_t timestampNs) {
     return viewer_->show(sideBySide(before_, raw), sideBySide(after_, rectified), index, count, timestampNs,
                          overlay_ ? &*overlay_ : nullptr);
+  }
+
+  void setGroundTruth(std::vector<orb::GroundTruthSample> groundTruth, const Sophus::SE3d& T_BS) {
+    viewer_->setGroundTruth(std::move(groundTruth), T_BS);
+  }
+
+  /// One tracked pose T_wc (cam0 frame, the same as the --track trajectory): polyline and live ATE.
+  void addEstimatedPose(std::int64_t timestampNs, const Sophus::SE3d& T_W_C) {
+    viewer_->addEstimatedPose(timestampNs, T_W_C);
   }
 
   /// Converts the tracker output of this frame to the plain overlay of the viewer (the only place that knows both).
@@ -174,6 +185,8 @@ class ShowWindow final {
                                  std::int64_t) {
     return false;
   }
+  static void setGroundTruth(std::vector<orb::GroundTruthSample>, const Sophus::SE3d&) {}
+  static void addEstimatedPose(std::int64_t, const Sophus::SE3d&) {}
   static void setTracking(const orb::Frame&, const orb::TrackingResult&, const orb::VoMap&, cv::Size, double, double,
                           std::size_t) {}
 };
@@ -295,6 +308,23 @@ struct Options final {
   return {};
 }
 
+/// Loads the EuRoC ground truth and T_BS of cam0 for the viewer's trajectory and ATE. Missing files are not fatal:
+/// the trajectory is then drawn without ground truth and the ATE reads "n/a".
+void loadGroundTruth(const std::filesystem::path& sequenceDir, ShowWindow& viewer) {
+  const auto groundTruth = orb::loadEurocGroundTruth(sequenceDir / "mav0" / "state_groundtruth_estimate0" / "data.csv");
+  if (!groundTruth) {
+    spdlog::warn("no ground truth for the viewer: {}", groundTruth.error().message);
+    return;
+  }
+  const auto sensor = orb::load_sensor_config(sequenceDir / "mav0" / "cam0" / "sensor.yaml");
+  if (!sensor) {
+    spdlog::warn("no ground truth for the viewer: {}", sensor.error().message);
+    return;
+  }
+  spdlog::info("ground truth: {} samples", groundTruth->size());
+  viewer.setGroundTruth(*groundTruth, sensor->T_BS);
+}
+
 /// Runs the whole pipeline. Returns the process exit code.
 [[nodiscard]] int run(const Options& opts) {
   if (opts.show && !ShowWindow::kAvailable) {  // before any work: the build cannot honour the flag
@@ -367,6 +397,7 @@ struct Options final {
     }
     viewer.emplace(std::move(*window));
     spdlog::info("viewer: OpenGL {}", viewer->glVersion());
+    if (opts.track) loadGroundTruth(opts.sequenceDir, *viewer);
   }
 
   double totalMs = 0.0;
@@ -442,6 +473,7 @@ struct Options final {
       if (result.state == orb::TrackingState::ok) {
         // The trajectory is T_wc (camera center and orientation in the world), as evo expects.
         trajectory.push_back({.timestamp_ns = paths.timestamp_ns, .pose = result.tcw.inverse()});
+        if (viewer) viewer->addEstimatedPose(paths.timestamp_ns, trajectory.back().pose);
       } else {
         ++nLost;
       }

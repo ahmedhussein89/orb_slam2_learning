@@ -5,6 +5,7 @@
 #include "viewer/map_lines.hpp"
 #include "viewer/orbit_camera.hpp"
 #include "viewer/overlay.hpp"
+#include "viewer/trajectory.hpp"
 
 #include <glviz/scene_view.hpp>
 #include <glviz/texture.hpp>
@@ -29,6 +30,8 @@ struct ViewerControls final {
   bool matches = true;
   bool mapPoints = true;
   bool followCamera = false;
+  bool estimatedTrajectory = true;
+  bool groundTruthTrajectory = true;
   MapColorMode mapColorMode = MapColorMode::all;
   float mapPointSize = 2.0F;  ///< In pixels at 100 % DPI scale.
   MapLineOptions mapLines;    ///< Frustums, covisibility and spanning-tree edges (need a MapSnapshot).
@@ -65,6 +68,18 @@ class Viewer final {
   /// takes the newest snapshot once per frame and holds no lock while drawing. No snapshot: no frustums or edges.
   void setMapSource(const SnapshotBuffer<MapSnapshot>* source) { mapSource_ = source; }
 
+  /// Ground truth (sorted by time) and T_BS of cam0 for the trajectory polylines and the live ATE.
+  void setGroundTruth(std::vector<GroundTruthSample> groundTruth, const Sophus::SE3d& T_BS) {
+    trajectory_.setGroundTruth(std::move(groundTruth), T_BS);
+  }
+
+  /// Adds one tracked camera pose T_W_C (cam0 frame, nanoseconds) to the estimated polyline and the ATE.
+  void addEstimatedPose(std::int64_t timestampNs, const Sophus::SE3d& T_W_C) {
+    trajectory_.addEstimatedPose(timestampNs, T_W_C);
+  }
+
+  [[nodiscard]] const TrajectoryView& trajectory() const { return trajectory_; }
+
   [[nodiscard]] std::string glVersion() const { return window_.glVersion(); }
 
  private:
@@ -78,6 +93,7 @@ class Viewer final {
   MapCloud cloud_;
   OrbitCamera camera_;
   ViewerControls controls_;
+  TrajectoryView trajectory_;
   const SnapshotBuffer<MapSnapshot>* mapSource_ = nullptr;
 };
 

@@ -56,6 +56,6 @@ if(TARGET glviz::glviz)
   target_compile_definitions(orb_slam2_tests PRIVATE GLFW_INCLUDE_NONE)  # glbinding declares the GL API
 endif()
 if(TARGET orb_slam2::viewer)
-  target_sources(orb_slam2_tests PRIVATE viewer_overlay_test.cpp viewer_camera_test.cpp viewer_map_lines_test.cpp)
+  target_sources(orb_slam2_tests PRIVATE viewer_overlay_test.cpp viewer_camera_test.cpp viewer_map_lines_test.cpp viewer_trajectory_test.cpp)
   target_link_libraries(orb_slam2_tests PRIVATE orb_slam2::viewer)
 endif()
