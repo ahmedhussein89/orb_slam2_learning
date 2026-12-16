@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <vector>
 
 namespace orb::viewer {
@@ -58,10 +59,73 @@ TEST(ViewerOverlay, FitTopDownDegenerate) {
   EXPECT_FLOAT_EQ(line.screenY(1.0), 10.0F);
 }
 
+TEST(ViewerOverlay, FitTopDownBoundsSharesOneScaleForSeveralPaths) {
+  TopDownBounds bounds;
+  EXPECT_FALSE(bounds.valid);
+  bounds.extend(std::vector<TopDownPoint>{{0.0, 0.0}, {1.0, 1.0}});
+  bounds.extend(-3.0, 0.5);  // a second path reaching further left
+  ASSERT_TRUE(bounds.valid);
+  const TopDownFit fit = fitTopDownBounds(bounds, 220.0F, 200.0F, 10.0F);
+  EXPECT_DOUBLE_EQ(fit.scale, 50.0);  // x spans 4 m over 200 px, z spans 1 m over 180 px
+  EXPECT_FLOAT_EQ(fit.screenX(-3.0), 10.0F);
+  EXPECT_FLOAT_EQ(fit.screenX(1.0), 210.0F);
+  EXPECT_FLOAT_EQ(fit.screenX(0.0) - fit.screenX(-1.0), static_cast<float>(fit.scale));  // equal scale ...
+  EXPECT_FLOAT_EQ(fit.screenY(0.0) - fit.screenY(1.0), static_cast<float>(fit.scale));   // ... on both axes
+  EXPECT_FLOAT_EQ(fitTopDownBounds({}, 100.0F, 100.0F, 5.0F).screenX(0.0), 50.0F);
+}
+
+TEST(ViewerOverlay, PaddingToAMinimumSpanKeepsTheCentre) {
+  TopDownBounds bounds;
+  bounds.padToMinSpan(2.0);  // invalid: nothing happens
+  EXPECT_FALSE(bounds.valid);
+  bounds.extend(1.0, 5.0);
+  bounds.extend(1.004, 5.002);  // millimetre jitter
+  bounds.padToMinSpan(2.0);
+  EXPECT_NEAR(bounds.maxX - bounds.minX, 2.0, 1e-12);
+  EXPECT_NEAR(bounds.maxZ - bounds.minZ, 2.0, 1e-12);
+  EXPECT_NEAR((bounds.minX + bounds.maxX) / 2.0, 1.002, 1e-12);
+  bounds.extend(10.0, 5.0);  // already wider than the minimum on x
+  const double width = bounds.maxX - bounds.minX;
+  bounds.padToMinSpan(2.0);
+  EXPECT_DOUBLE_EQ(bounds.maxX - bounds.minX, width);
+}
+
+TEST(ViewerOverlay, ScaleBarUsesOneTwoFive) {
+  EXPECT_DOUBLE_EQ(scaleBarMetres(50.0, 100.0), 2.0);  // 100 px = 2 m
+  EXPECT_DOUBLE_EQ(scaleBarMetres(30.0, 100.0), 2.0);  // 3.33 m available -> 2
+  EXPECT_DOUBLE_EQ(scaleBarMetres(10.0, 100.0), 10.0);
+  EXPECT_DOUBLE_EQ(scaleBarMetres(200.0, 100.0), 0.5);
+  EXPECT_DOUBLE_EQ(scaleBarMetres(1000.0, 100.0), 0.1);
+  EXPECT_DOUBLE_EQ(scaleBarMetres(0.0, 100.0), 0.0);
+  EXPECT_DOUBLE_EQ(scaleBarMetres(-1.0, 100.0), 0.0);
+}
+
+TEST(ViewerOverlay, KeepUniformThinsOutEvenly) {
+  EXPECT_TRUE(keepUniform(0, 10, 300));  // few matches: all are kept
+  EXPECT_TRUE(keepUniform(9, 10, 300));
+  for (const std::size_t total : {301U, 450U, 1000U, 2999U}) {
+    std::size_t kept = 0;
+    std::size_t longestGap = 0;
+    std::size_t gap = 0;
+    for (std::size_t i = 0; i < total; ++i) {
+      if (keepUniform(i, total, 300)) {
+        ++kept;
+        longestGap = std::max(longestGap, gap);
+        gap = 0;
+      } else {
+        ++gap;
+      }
+    }
+    EXPECT_EQ(kept, 300U) << total;
+    EXPECT_LE(longestGap, total / 300U + 1U) << total;  // spread over the whole list, not just its start
+  }
+}
+
 TEST(MapPointColor, AllIgnoresVisibilityLocalHighlightsInView) {
   EXPECT_EQ(mapPointColor(MapColorMode::all, true), mapPointColor(MapColorMode::all, false));
   EXPECT_NE(mapPointColor(MapColorMode::local, true), mapPointColor(MapColorMode::local, false));
-  EXPECT_EQ(mapPointColor(MapColorMode::local, true), (Rgb{0, 220, 255}));
+  EXPECT_NE(mapPointColor(MapColorMode::local, true), (Rgb{0, 200, 255}));  // cyan means ground truth
+  EXPECT_NE(mapPointColor(MapColorMode::local, false), (Rgb{0, 200, 255}));
 }
 
 }  // namespace

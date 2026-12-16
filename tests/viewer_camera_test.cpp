@@ -131,4 +131,75 @@ TEST(ViewerOrbitCamera, FollowTracksAndResetRestores) {
   EXPECT_FLOAT_EQ(camera.pitch(), fresh.pitch());
 }
 
+/// NDC of `p` with the camera's own view and the projection of `aspect`.
+std::array<float, 2> ndc(const OrbitCamera& camera, float aspect, const Vec3& p) {
+  const auto result = orb::viewer::projectToNdc(camera.view(), OrbitCamera::projection(aspect), p);
+  EXPECT_TRUE(result.has_value());
+  return result.value_or(std::array<float, 2>{});
+}
+
+TEST(ViewerOrbitCamera, FitFramesTheBoxFromAnyDirection) {
+  orb::viewer::Aabb box;
+  box.extend({-4.0F, -1.0F, 2.0F});
+  box.extend({6.0F, 3.0F, 12.0F});
+  for (const float aspect : {0.6F, 1.0F, 2.0F}) {
+    OrbitCamera camera;
+    camera.orbit(200.0F, -90.0F);
+    camera.fit(box, aspect);
+    EXPECT_NEAR(camera.target()[0], 1.0F, kTol);
+    EXPECT_NEAR(camera.target()[1], 1.0F, kTol);
+    EXPECT_NEAR(camera.target()[2], 7.0F, kTol);
+    for (const float x : {box.min[0], box.max[0]}) {
+      for (const float y : {box.min[1], box.max[1]}) {
+        for (const float z : {box.min[2], box.max[2]}) {
+          const auto p = ndc(camera, aspect, {x, y, z});
+          EXPECT_LE(std::abs(p[0]), 1.0F) << aspect;
+          EXPECT_LE(std::abs(p[1]), 1.0F) << aspect;
+        }
+      }
+    }
+  }
+}
+
+TEST(ViewerOrbitCamera, FitKeepsTheViewingDirectionAndClamps) {
+  OrbitCamera camera;
+  camera.orbit(80.0F, 20.0F);
+  const float yaw = camera.yaw();
+  const float pitch = camera.pitch();
+  orb::viewer::Aabb box;
+  EXPECT_FALSE(box.valid);
+  const float distance = camera.distance();
+  camera.fit(box, 1.0F);  // invalid box: nothing changes
+  EXPECT_EQ(camera.distance(), distance);
+
+  box.extend({1.0F, 2.0F, 3.0F});  // a single point: a sensible distance, not zero
+  camera.fit(box, 1.0F);
+  EXPECT_EQ(camera.yaw(), yaw);
+  EXPECT_EQ(camera.pitch(), pitch);
+  EXPECT_GT(camera.distance(), OrbitCamera::kMinFitRadius);
+  EXPECT_LE(camera.distance(), OrbitCamera::kMaxDistance);
+  EXPECT_NEAR(camera.target()[2], 3.0F, kTol);
+
+  box.extend({1.0e6F, 0.0F, 0.0F});  // huge: clamped
+  camera.fit(box, 1.0F);
+  EXPECT_EQ(camera.distance(), OrbitCamera::kMaxDistance);
+}
+
+TEST(ViewerOrbitCamera, ProjectToNdcCentreAndBehind) {
+  OrbitCamera camera;
+  camera.follow({2.0F, 0.0F, 5.0F});
+  const auto centre = ndc(camera, 1.5F, camera.target());
+  EXPECT_NEAR(centre[0], 0.0F, kTol);
+  EXPECT_NEAR(centre[1], 0.0F, kTol);
+  // A point behind the eye is not projected.
+  const Vec3 eye = camera.eye();
+  const Vec3 f = camera.forward();
+  const Vec3 behind{eye[0] - f[0], eye[1] - f[1], eye[2] - f[2]};
+  EXPECT_FALSE(orb::viewer::projectToNdc(camera.view(), OrbitCamera::projection(1.0F), behind).has_value());
+  // Screen up in the world maps to positive y.
+  const Vec3 up = camera.up();
+  const Vec3 above{camera.target()[0] + up[0], camera.target()[1] + up[1], camera.target()[2] + up[2]};
+  EXPECT_GT(ndc(camera, 1.0F, above)[1], 0.0F);
+}
+
 }  // namespace

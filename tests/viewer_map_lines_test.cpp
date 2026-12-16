@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <vector>
 
 namespace {
@@ -101,18 +102,28 @@ TEST(MapSnapshotLines, NullSnapshotDrawsNothing) {
   EXPECT_TRUE(orb::viewer::snapshotLines(&empty, {.tree = true}).empty());
 }
 
-TEST(MapSnapshotLines, FrustumsAndCurrentCamera) {
+TEST(MapSnapshotLines, KeyframeFrustumsUseTheEstimateColour) {
   const auto s = makeSnapshot();
   const auto v = orb::viewer::snapshotLines(&s, {.frustums = true, .covisibility = false});
-  ASSERT_EQ(v.size(), 4 * 16U);  // 3 keyframes + the current camera
-  EXPECT_EQ(v[0].g, orb::viewer::kKeyframeColour[1]);
-  EXPECT_EQ(v[3 * 16].r, orb::viewer::kCurrentCameraColour[0]);
-  EXPECT_EQ(v[3 * 16].g, orb::viewer::kCurrentCameraColour[1]);
-  // A zero currentPose is "no current camera".
-  auto noCurrent = s;
-  noCurrent.currentPose = {};
-  EXPECT_EQ(orb::viewer::snapshotLines(&noCurrent, {.frustums = true, .covisibility = false}).size(), 3 * 16U);
+  ASSERT_EQ(v.size(), 3 * 16U);  // the 3 keyframes; the current camera is drawn separately
+  EXPECT_EQ(v[0].r, orb::viewer::theme::kEstimate[0]);
+  EXPECT_EQ(v[0].g, orb::viewer::theme::kEstimate[1]);
+  EXPECT_EQ(v[0].b, orb::viewer::theme::kEstimate[2]);
   EXPECT_TRUE(orb::viewer::snapshotLines(&s, {.frustums = false, .covisibility = false}).empty());
+}
+
+TEST(MapSnapshotLines, CurrentCameraIsLargerAndRed) {
+  const auto pose = kRotated;
+  const auto keyframe = orb::viewer::frustumLines(pose, 0.1F, orb::viewer::kKeyframeColour);
+  const auto current = orb::viewer::currentCameraLines(pose, 0.1F);
+  EXPECT_EQ(current[1].r, orb::viewer::theme::kCurrentPose[0]);
+  EXPECT_EQ(current[1].g, orb::viewer::theme::kCurrentPose[1]);
+  // The apex is shared; the far corner is kCurrentCameraScaleFactor times further from it.
+  const auto dist = [](const glviz::ColorVertex& a, const glviz::ColorVertex& b) {
+    return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  };
+  EXPECT_NEAR(dist(current[0], current[1]), orb::viewer::kCurrentCameraScaleFactor * dist(keyframe[0], keyframe[1]),
+              1e-4F);
 }
 
 TEST(MapSnapshotLines, FrustumScaleIsApplied) {

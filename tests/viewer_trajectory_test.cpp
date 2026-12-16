@@ -125,4 +125,37 @@ TEST(TrajectoryView, AteRecomputeIsRateLimitedAndVersionAdvances) {
   ASSERT_TRUE(view.ate().has_value());
 }
 
+TEST(TrajectoryView, TopDownPathsMatchTheThreeDimensionalOnes) {
+  const Sophus::SE3d offset(Sophus::SO3d::rotZ(0.3), Eigen::Vector3d(1.0, 2.0, 3.0));
+  TrajectoryView view({.groundTruthSpacing = 0.0});
+  EXPECT_FALSE(view.latestPose().has_value());
+  EXPECT_FALSE(view.bounds().valid);
+  view.setGroundTruth(makeGroundTruth(40), bodyInCam());
+  for (int i = 0; i < 40; ++i) view.addEstimatedPose(1'000'000'000 + i * kStepNs, camPose(i, offset));
+
+  ASSERT_EQ(view.estimatedTopDown().size(), 40U);
+  ASSERT_EQ(view.groundTruthTopDown().size(), 40U);
+  for (std::size_t i = 0; i < 40; ++i) {  // exact estimate: both paths coincide (the same alignment as the 3D view)
+    EXPECT_NEAR(view.estimatedTopDown()[i].x, view.groundTruthTopDown()[i].x, 1e-6);
+    EXPECT_NEAR(view.estimatedTopDown()[i].z, view.groundTruthTopDown()[i].z, 1e-6);
+  }
+  const Eigen::Vector3d last = camPose(39, offset).translation();
+  EXPECT_NEAR(view.estimatedTopDown().back().x, last.x(), 1e-9);
+  EXPECT_NEAR(view.estimatedTopDown().back().z, last.z(), 1e-9);
+  ASSERT_TRUE(view.latestPose().has_value());
+  EXPECT_TRUE(view.latestPose()->translation().isApprox(last));
+  ASSERT_TRUE(view.bounds().valid);
+  EXPECT_LE(view.bounds().min[0], static_cast<float>(last.x()));
+  EXPECT_GE(view.bounds().max[0], static_cast<float>(last.x()));
+}
+
+TEST(TrajectoryView, SettingGroundTruthLaterRebuildsTheBounds) {
+  TrajectoryView view;
+  for (int i = 0; i < 5; ++i) view.addEstimatedPose(1'000'000'000 + i * kStepNs, camPose(i, {}));
+  ASSERT_TRUE(view.bounds().valid);
+  view.setGroundTruth(makeGroundTruth(5), bodyInCam());
+  EXPECT_EQ(view.estimatedTopDown().size(), 5U);
+  EXPECT_TRUE(view.bounds().valid);
+}
+
 }  // namespace
