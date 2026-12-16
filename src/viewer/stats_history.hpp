@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace orb::viewer {
@@ -34,6 +35,16 @@ class RingBuffer final {
   [[nodiscard]] float maxValue() const {
     return empty() ? 0.0F : *std::max_element(data_.begin(), data_.begin() + static_cast<std::ptrdiff_t>(size_));
   }
+  [[nodiscard]] float minValue() const {
+    return empty() ? 0.0F : *std::min_element(data_.begin(), data_.begin() + static_cast<std::ptrdiff_t>(size_));
+  }
+  /// Mean of the kept values (0 when empty).
+  [[nodiscard]] float averageValue() const {
+    if (empty()) return 0.0F;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < size_; ++i) sum += static_cast<double>(data_[i]);
+    return static_cast<float>(sum / static_cast<double>(size_));
+  }
 
  private:
   [[nodiscard]] std::size_t oldest() const { return size_ < data_.size() ? 0 : head_; }
@@ -43,8 +54,16 @@ class RingBuffer final {
   std::size_t size_ = 0;
 };
 
+/// Tracker state as the viewer sees it. A viewer copy of `orb::TrackingState`, so the viewer does not depend on
+/// `src/tracking`.
+enum class TrackStatus : std::uint8_t { notInitialized, ok, lost };
+
 /// The per-frame numbers the app already has. Plain data for the `EventQueue` (every frame, none lost).
 struct FrameStats final {
+  std::size_t frameIndex = 0;    ///< 0-based index of the frame in the sequence.
+  std::int64_t timestampNs = 0;  ///< EuRoC timestamp [ns].
+  TrackStatus status = TrackStatus::notInitialized;
+  int lostCount = 0;  ///< Frames not tracked so far (cumulative).
   int keypoints = 0;
   int stereoMatches = 0;
   int mapMatches = 0;  ///< Tracked map points (matches to the map).
@@ -62,7 +81,8 @@ struct StatsHistory final {
         inliers(capacity),
         buildMs(capacity),
         trackMs(capacity),
-        frameMs(capacity) {}
+        frameMs(capacity),
+        status(capacity) {}
 
   void add(const FrameStats& s) {
     keypoints.push(static_cast<float>(s.keypoints));
@@ -72,6 +92,15 @@ struct StatsHistory final {
     buildMs.push(static_cast<float>(s.buildMs));
     trackMs.push(static_cast<float>(s.trackMs));
     frameMs.push(static_cast<float>(s.buildMs + s.trackMs));
+    status.push(static_cast<float>(static_cast<int>(s.status)));
+  }
+
+  /// Tracker status of the frame `i` counted from the oldest kept one (same indexing as `RingBuffer::at`).
+  [[nodiscard]] TrackStatus statusAt(std::size_t i) const {
+    const auto value = static_cast<int>(status.at(i));
+    if (value == static_cast<int>(TrackStatus::ok)) return TrackStatus::ok;
+    if (value == static_cast<int>(TrackStatus::lost)) return TrackStatus::lost;
+    return TrackStatus::notInitialized;
   }
 
   RingBuffer keypoints;
@@ -81,6 +110,7 @@ struct StatsHistory final {
   RingBuffer buildMs;
   RingBuffer trackMs;
   RingBuffer frameMs;
+  RingBuffer status;  ///< `TrackStatus` per frame as a number; read it with `statusAt`.
 };
 
 }  // namespace orb::viewer

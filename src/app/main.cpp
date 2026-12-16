@@ -51,8 +51,9 @@ class ShowSession final {
   static constexpr bool kAvailable = true;
 
   [[nodiscard]] static std::expected<std::unique_ptr<ShowSession>, std::string> open(const std::string& layoutPath,
-                                                                                     int lineStep) {
-    auto viewer = orb::viewer::Viewer::create(layoutPath, lineStep);
+                                                                                     int lineStep,
+                                                                                     const std::string& sequenceName) {
+    auto viewer = orb::viewer::Viewer::create(layoutPath, lineStep, sequenceName);
     if (!viewer) {
       return std::unexpected(viewer.error());
     }
@@ -90,7 +91,7 @@ class ShowSession final {
 
   /// Converts the tracker output of this frame to the plain overlay of the viewer (the only place that knows both).
   void setTracking(const orb::Frame& frame, const orb::TrackingResult& result, const orb::VoMap& map,
-                   cv::Size imageSize, double buildMs, double trackMs, std::size_t nLost) {
+                   cv::Size imageSize, double buildMs, double trackMs, std::size_t nLost, std::size_t frameIndex) {
     if (!overlay_) overlay_.emplace();
     orb::viewer::TrackingOverlay& o = *overlay_;
     o.keypoints.clear();
@@ -144,7 +145,11 @@ class ShowSession final {
                .buildMs = buildMs,
                .trackMs = trackMs,
                .lostCount = static_cast<int>(nLost)};
-    stats_.push({.keypoints = o.stats.keypointsLeft,
+    stats_.push({.frameIndex = frameIndex,
+                 .timestampNs = frame.timestampNs,
+                 .status = trackStatus(result.state),
+                 .lostCount = static_cast<int>(nLost),
+                 .keypoints = o.stats.keypointsLeft,
                  .stereoMatches = o.stats.stereoMatches,
                  .mapMatches = o.stats.numMatches,
                  .inliers = o.stats.numInliers,
@@ -157,6 +162,18 @@ class ShowSession final {
   }
 
  private:
+  static orb::viewer::TrackStatus trackStatus(orb::TrackingState state) {
+    switch (state) {
+      case orb::TrackingState::ok:
+        return orb::viewer::TrackStatus::ok;
+      case orb::TrackingState::lost:
+        return orb::viewer::TrackStatus::lost;
+      case orb::TrackingState::notInitialized:
+        break;
+    }
+    return orb::viewer::TrackStatus::notInitialized;
+  }
+
   static const char* stateName(orb::TrackingState state) {
     switch (state) {
       case orb::TrackingState::notInitialized:
@@ -215,7 +232,8 @@ class ShowSession final {
  public:
   static constexpr bool kAvailable = false;
 
-  [[nodiscard]] static std::expected<std::unique_ptr<ShowSession>, std::string> open(const std::string&, int) {
+  [[nodiscard]] static std::expected<std::unique_ptr<ShowSession>, std::string> open(const std::string&, int,
+                                                                                     const std::string&) {
     return std::unexpected(
         "--show needs the glviz viewer: configure with ORB_BUILD_VIEWER=ON and the vcpkg feature 'viewer'");
   }
@@ -225,7 +243,7 @@ class ShowSession final {
   static void addEstimatedPose(std::int64_t, const Sophus::SE3d&) {}
   static void publish(const orb::StereoImages&, const orb::StereoImages&, std::size_t, std::size_t, std::int64_t) {}
   static void setTracking(const orb::Frame&, const orb::TrackingResult&, const orb::VoMap&, cv::Size, double, double,
-                          std::size_t) {}
+                          std::size_t, std::size_t) {}
 };
 
 }  // namespace
@@ -245,6 +263,7 @@ struct Options final {
   bool verbose = false;
   std::string layoutPath;  ///< ImGui layout file of --show (UTF-8). Empty = the layout is not saved.
   bool show = false;
+  bool autoplay = false;  ///< --show: start playing without pressing P.
   bool track = false;
 };
 
@@ -272,6 +291,8 @@ struct Options final {
       ->check(CLI::PositiveNumber);
   app.add_option("--line-step", o.lineStep, "Row spacing of the check lines [px]")->check(CLI::PositiveNumber);
   app.add_flag("--show", o.show, "Show raw vs rectified pairs in a window (Space: next, P: play, Esc: quit)");
+  app.add_flag("--autoplay", o.autoplay, "With --show: start playing at once instead of paused (no P needed)")
+      ->needs("--show");
   app.add_option("--layout", o.layoutPath, "Viewer window layout file (imgui.ini format), saved on exit with --show")
       ->needs("--show");
   app.add_flag("-v,--verbose", o.verbose, "Per-frame debug logging");
@@ -468,7 +489,7 @@ class Pipeline final {
         ++nLost;
       }
       if (show != nullptr) {
-        show->setTracking(*frame, result, tracker.map(), expectedSize, frameBuildMs, frameTrackMs, nLost);
+        show->setTracking(*frame, result, tracker.map(), expectedSize, frameBuildMs, frameTrackMs, nLost, i);
       }
     }
 
@@ -500,8 +521,8 @@ class Pipeline final {
 /// frame, then waits on the gate (paused at the start: Step or Play advances). Closing the window requests a stop,
 /// which wakes the worker wherever it waits; it is joined before the trajectory is written.
 [[nodiscard]] bool runShown(Pipeline& pipeline, ShowSession& session) {
-  orb::PlaybackGate gate;  // starts paused, like the old Space-to-continue loop
-  bool failed = false;     // written by the worker, read after join()
+  orb::PlaybackGate gate(pipeline.opts.autoplay);  // paused at the start unless --autoplay
+  bool failed = false;                             // written by the worker, read after join()
   std::jthread worker([&](const std::stop_token& stop) {
     for (std::size_t i = 0; i < pipeline.nFrames && !stop.stop_requested(); ++i) {
       if (!pipeline.processFrame(i)) {
@@ -583,7 +604,10 @@ class Pipeline final {
 
   std::unique_ptr<ShowSession> session;
   if (opts.show) {
-    auto opened = ShowSession::open(opts.layoutPath, opts.lineStep);
+    // "data/V1_01_easy/" has an empty filename(): fall back to its parent_path().
+    const std::filesystem::path name =
+        opts.sequenceDir.has_filename() ? opts.sequenceDir.filename() : opts.sequenceDir.parent_path().filename();
+    auto opened = ShowSession::open(opts.layoutPath, opts.lineStep, name.string());
     if (!opened) {
       spdlog::error("cannot open the viewer: {}", opened.error());
       return EXIT_FAILURE;

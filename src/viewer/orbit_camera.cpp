@@ -21,6 +21,24 @@ float dot(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2
 
 }  // namespace
 
+void Aabb::extend(const std::array<float, 3>& p) {
+  if (!valid) {
+    min = max = p;
+    valid = true;
+    return;
+  }
+  for (std::size_t i = 0; i < 3; ++i) {
+    min[i] = std::min(min[i], p[i]);
+    max[i] = std::max(max[i], p[i]);
+  }
+}
+
+void Aabb::merge(const Aabb& other) {
+  if (!other.valid) return;
+  extend(other.min);
+  extend(other.max);
+}
+
 void OrbitCamera::orbit(float dxPixels, float dyPixels) {
   yaw_ -= dxPixels * kOrbitRadPerPixel;
   pitch_ = std::clamp(pitch_ + dyPixels * kOrbitRadPerPixel, -kHalfPi, kHalfPi);
@@ -41,6 +59,21 @@ void OrbitCamera::zoom(float wheelSteps) {
 void OrbitCamera::topView() {
   pitch_ = kHalfPi;
   yaw_ = 0.0F;
+}
+
+void OrbitCamera::fit(const Aabb& box, float aspect) {
+  if (!box.valid) return;
+  float diagonal = 0.0F;
+  for (std::size_t i = 0; i < 3; ++i) {
+    target_[i] = 0.5F * (box.min[i] + box.max[i]);
+    diagonal += (box.max[i] - box.min[i]) * (box.max[i] - box.min[i]);
+  }
+  const float radius = std::max(0.5F * std::sqrt(diagonal), kMinFitRadius);
+  const float tanHalfY = std::tan(kDefaultFovY / 2.0F);
+  const float fovX = 2.0F * std::atan(std::max(aspect, 1e-3F) * tanHalfY);
+  const float halfFov = std::min(kDefaultFovY, fovX) / 2.0F;
+  constexpr float kBreathingRoom = 1.1F;
+  distance_ = std::clamp(kBreathingRoom * radius / std::sin(halfFov), kMinDistance, kMaxDistance);
 }
 
 void OrbitCamera::reset() { *this = OrbitCamera{}; }
@@ -99,6 +132,20 @@ glviz::Mat4 OrbitCamera::projection(float aspect, float fovY, float nearPlane, f
          2.0F * farPlane * nearPlane / (nearPlane - farPlane),
          0};
   return p;
+}
+
+std::optional<std::array<float, 2>> projectToNdc(const glviz::Mat4& view, const glviz::Mat4& projection,
+                                                 const OrbitCamera::Vec3& p) {
+  const auto apply = [](const glviz::Mat4& mat, const std::array<float, 4>& v) {
+    std::array<float, 4> out{};
+    for (std::size_t row = 0; row < 4; ++row) {
+      out[row] = mat.m[row] * v[0] + mat.m[4 + row] * v[1] + mat.m[8 + row] * v[2] + mat.m[12 + row] * v[3];
+    }
+    return out;
+  };
+  const std::array<float, 4> clip = apply(projection, apply(view, {p[0], p[1], p[2], 1.0F}));
+  if (clip[3] <= 0.0F) return std::nullopt;
+  return std::array<float, 2>{clip[0] / clip[3], clip[1] / clip[3]};
 }
 
 }  // namespace orb::viewer

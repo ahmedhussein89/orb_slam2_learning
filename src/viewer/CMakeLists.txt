@@ -6,6 +6,9 @@ add_library(orb_slam2_viewer STATIC
   orbit_camera.cpp
   map_lines.cpp
   trajectory.cpp
+  status_bar.cpp
+  panels.cpp
+  legend.cpp
 )
 add_library(orb_slam2::viewer ALIAS orb_slam2_viewer)
 target_include_directories(orb_slam2_viewer PUBLIC ${PROJECT_SOURCE_DIR}/src)

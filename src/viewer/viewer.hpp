@@ -4,10 +4,12 @@
 #include "core/playback_gate.hpp"
 #include "core/snapshot.hpp"
 #include "core/snapshot_buffer.hpp"
+#include "viewer/event_log.hpp"
 #include "viewer/map_lines.hpp"
 #include "viewer/orbit_camera.hpp"
 #include "viewer/overlay.hpp"
 #include "viewer/stats_history.hpp"
+#include "viewer/status_model.hpp"
 #include "viewer/trajectory.hpp"
 #include "viewer/viewer_frame.hpp"
 
@@ -27,7 +29,7 @@ namespace orb::viewer {
 
 /// Viewer state that lives across frames.
 struct ViewerControls final {
-  bool rowLines = true;
+  bool rowLines = false;  ///< A rectification check, not a SLAM status: off by default.
   int lineStep = 20;
   bool keypoints = true;
   bool matches = true;
@@ -39,6 +41,21 @@ struct ViewerControls final {
   MapColorMode mapColorMode = MapColorMode::all;
   float mapPointSize = 2.0F;  ///< In pixels at 100 % DPI scale.
   MapLineOptions mapLines;    ///< Frustums, covisibility and spanning-tree edges (need a MapSnapshot).
+
+  // Panel visibility (View menu), event filter, playback and UI scale.
+  bool showStatus = true;
+  bool showEvents = true;
+  bool showDisplay = true;
+  bool showPlayback = true;
+  bool showTrajectory = true;
+  bool showBefore = true;
+  bool showAfter = true;
+  bool showHelp = false;
+  unsigned eventFilter = kAllEvents;  ///< Bits of `eventBit`: which kinds the Events panel lists.
+  int stepCount = 10;                 ///< "Step N" button.
+  float uiScale = 0.0F;               ///< 0 = automatic (see `UiScaler`).
+  // Added by the visual-encoding work (Map panel toolbar).
+  bool showGrid = true;  ///< Floor grid (1 m cells) in the Map panel.
 };
 
 /// The map points as GPU vertices, rebuilt only when the overlay versions or the colour mode change; plus the CPU time
@@ -52,6 +69,10 @@ struct MapCloud final {
   double colorMs = 0.0;  ///< Last rebuild (0 when the frame needed none).
   double drawMs = 0.0;   ///< Whole map panel: rebuild, upload (when needed) and render.
   double smoothDrawMs = 0.0;
+  // Mouse state of the Map panel as of the last frame (the camera input is applied before the next render).
+  bool hovered = false;
+  bool active = false;
+  float panelHeight = 0.0F;  ///< [px]
 };
 
 /// The window, its textures and the controls. The window is declared first so that it is destroyed last:
@@ -59,8 +80,10 @@ struct MapCloud final {
 class Viewer final {
  public:
   /// Opens the window. `layoutPath` is the ImGui layout file (empty = not saved).
+  /// `sequenceName` goes into the window title.
   [[nodiscard]] static std::expected<std::unique_ptr<Viewer>, std::string> create(const std::string& layoutPath,
-                                                                                  int lineStep);
+                                                                                  int lineStep,
+                                                                                  const std::string& sequenceName);
 
   /// Runs the window loop on the calling thread, which must be the one that called `create` (GLFW and GL are used
   /// only here). Returns when the user quits (Esc, the Quit button or closing the window).
@@ -86,8 +109,10 @@ class Viewer final {
   [[nodiscard]] std::string glVersion() const { return window_.glVersion(); }
 
  private:
-  Viewer(glviz::Window&& window, int lineStep)
-      : window_(std::move(window)), controls_{.lineStep = lineStep, .mapLines = {}} {}
+  Viewer(glviz::Window&& window, int lineStep, bool buildLayout)
+      : window_(std::move(window)), buildLayout_(buildLayout) {
+    controls_.lineStep = lineStep;
+  }
 
   glviz::Window window_;
   glviz::Texture before_;
@@ -98,6 +123,8 @@ class Viewer final {
   ViewerControls controls_;
   TrajectoryView trajectory_;
   StatsHistory history_;
+  StatusModel status_;
+  bool buildLayout_ = true;  ///< No saved layout: dock the panels in the default arrangement on the first frame.
   const SnapshotBuffer<MapSnapshot>* mapSource_ = nullptr;
 };
 

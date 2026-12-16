@@ -2,6 +2,9 @@
 
 #include "io/euroc_groundtruth.hpp"
 #include "io/tum_writer.hpp"
+#include "viewer/orbit_camera.hpp"
+#include "viewer/overlay.hpp"
+#include "viewer/theme.hpp"
 
 #include <glviz/scene_view.hpp>
 #include <sophus/se3.hpp>
@@ -15,9 +18,6 @@
 #include <vector>
 
 namespace orb::viewer {
-
-constexpr std::array<std::uint8_t, 4> kEstimatedTrajectoryColour = {255, 160, 0, 255};
-constexpr std::array<std::uint8_t, 4> kGroundTruthColour = {0, 200, 255, 255};
 
 struct TrajectoryOptions final {
   std::size_t ateMinInterval = 10;      ///< ATE is recomputed after at least this many new poses ...
@@ -47,6 +47,17 @@ class TrajectoryView final {
   [[nodiscard]] std::span<const glviz::ColorVertex> estimatedLines() const { return estimatedLines_; }
   [[nodiscard]] std::span<const glviz::ColorVertex> groundTruthLines() const { return groundTruthLines_; }
 
+  /// The same two paths seen from above (world x, z), for the top-down panel. The ground truth is aligned like the
+  /// 3D polyline (and is thinned to `groundTruthSpacing`).
+  [[nodiscard]] const std::vector<TopDownPoint>& estimatedTopDown() const { return estimatedXz_; }
+  [[nodiscard]] const std::vector<TopDownPoint>& groundTruthTopDown() const { return groundTruthXz_; }
+
+  /// The newest estimated pose T_W_C (heading and the current camera frustum); empty before the first pose.
+  [[nodiscard]] const std::optional<Sophus::SE3d>& latestPose() const { return latestPose_; }
+
+  /// Bounds in 3D of both polylines (invalid when there is no pose yet).
+  [[nodiscard]] const Aabb& bounds() const { return bounds_; }
+
   /// Grows whenever any polyline changed (the vertex caches above are rebuilt only then).
   [[nodiscard]] std::uint64_t version() const { return version_; }
 
@@ -63,6 +74,7 @@ class TrajectoryView final {
  private:
   void appendGroundTruth(std::int64_t untilNs);
   void updateAte();
+  void rebuildBounds();
 
   TrajectoryOptions options_;
   std::vector<TimedPose> estimate_;
@@ -70,6 +82,10 @@ class TrajectoryView final {
   Sophus::SE3d T_BS_;
   std::vector<glviz::ColorVertex> estimatedLines_;
   std::vector<glviz::ColorVertex> groundTruthLines_;
+  std::vector<TopDownPoint> estimatedXz_;
+  std::vector<TopDownPoint> groundTruthXz_;
+  std::optional<Sophus::SE3d> latestPose_;
+  Aabb bounds_;
   std::optional<Sophus::SE3d> align_;  ///< Ground-truth world to estimate world.
   std::size_t gtCursor_ = 0;
   std::optional<Eigen::Vector3d> lastGt_;  ///< Last ground-truth vertex, in the estimate world.

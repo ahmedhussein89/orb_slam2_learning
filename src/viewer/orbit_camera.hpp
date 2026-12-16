@@ -3,8 +3,19 @@
 #include <glviz/scene_view.hpp>
 
 #include <array>
+#include <optional>
 
 namespace orb::viewer {
+
+/// Axis-aligned box in the world; `valid` once one point was added.
+struct Aabb final {
+  std::array<float, 3> min{0.0F, 0.0F, 0.0F};
+  std::array<float, 3> max{0.0F, 0.0F, 0.0F};
+  bool valid = false;
+
+  void extend(const std::array<float, 3>& p);
+  void merge(const Aabb& other);
+};
 
 /// Orbit camera, pure math (no GL, no ImGui). World frame as in the SLAM world: x right, y down, z forward, so the
 /// world "up" is -y. The camera looks at `target` from `distance`; yaw 0 / pitch 0 looks along +z from behind.
@@ -16,7 +27,8 @@ class OrbitCamera final {
   static constexpr float kDefaultDistance = 10.0F;
   static constexpr float kMinDistance = 0.1F;
   static constexpr float kMaxDistance = 1000.0F;
-  static constexpr float kDefaultFovY = 0.8F;  ///< Vertical field of view [rad].
+  static constexpr float kDefaultFovY = 0.8F;   ///< Vertical field of view [rad].
+  static constexpr float kMinFitRadius = 0.5F;  ///< [m]
 
   using Vec3 = std::array<float, 3>;
 
@@ -31,6 +43,10 @@ class OrbitCamera final {
   void follow(const Vec3& position) { target_ = position; }
   void topView();
   void reset();
+  /// Keeps the viewing direction, moves the target to the centre of `box` and the camera back until the box's bounding
+  /// sphere fits the view (`aspect` = width / height). An invalid box changes nothing; a tiny box is treated as a
+  /// sphere of `kMinFitRadius`.
+  void fit(const Aabb& box, float aspect);
 
   [[nodiscard]] glviz::Mat4 view() const;
   /// Perspective, OpenGL clip space (z in [-1, 1]); aspect = width / height.
@@ -55,5 +71,10 @@ class OrbitCamera final {
   float yaw_ = kDefaultYaw;
   float pitch_ = kDefaultPitch;
 };
+
+/// Normalized device coordinates (x, y in [-1, 1] inside the view, y up) of the world point `p`; empty when it is
+/// behind the camera. For labels drawn over the 3D view.
+[[nodiscard]] std::optional<std::array<float, 2>> projectToNdc(const glviz::Mat4& view, const glviz::Mat4& projection,
+                                                               const OrbitCamera::Vec3& p);
 
 }  // namespace orb::viewer

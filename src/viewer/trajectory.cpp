@@ -10,8 +10,12 @@
 namespace orb::viewer {
 namespace {
 
-glviz::ColorVertex vertex(const Eigen::Vector3d& p, const std::array<std::uint8_t, 4>& c) {
+glviz::ColorVertex vertex(const Eigen::Vector3d& p, const theme::Rgba8& c) {
   return {static_cast<float>(p.x()), static_cast<float>(p.y()), static_cast<float>(p.z()), c[0], c[1], c[2], c[3]};
+}
+
+OrbitCamera::Vec3 toVec3(const Eigen::Vector3d& p) {
+  return {static_cast<float>(p.x()), static_cast<float>(p.y()), static_cast<float>(p.z())};
 }
 
 /// Nearest ground-truth sample to `timestampNs`, or end() when none lies within `maxDtNs`.
@@ -34,11 +38,13 @@ void TrajectoryView::setGroundTruth(std::vector<GroundTruthSample> groundTruth, 
   groundTruth_ = std::move(groundTruth);
   T_BS_ = T_BS;
   groundTruthLines_.clear();
+  groundTruthXz_.clear();
   align_.reset();
   lastGt_.reset();
   gtCursor_ = 0;
   ate_.reset();
   posesAtLastAte_ = 0;
+  rebuildBounds();
   if (!estimate_.empty()) {
     appendGroundTruth(estimate_.back().timestamp_ns);
     updateAte();
@@ -48,10 +54,13 @@ void TrajectoryView::setGroundTruth(std::vector<GroundTruthSample> groundTruth, 
 
 void TrajectoryView::addEstimatedPose(std::int64_t timestampNs, const Sophus::SE3d& T_W_C) {
   if (!estimate_.empty()) {
-    estimatedLines_.push_back(vertex(estimate_.back().pose.translation(), kEstimatedTrajectoryColour));
-    estimatedLines_.push_back(vertex(T_W_C.translation(), kEstimatedTrajectoryColour));
+    estimatedLines_.push_back(vertex(estimate_.back().pose.translation(), theme::kEstimate));
+    estimatedLines_.push_back(vertex(T_W_C.translation(), theme::kEstimate));
   }
   estimate_.push_back({.timestamp_ns = timestampNs, .pose = T_W_C});
+  estimatedXz_.push_back({.x = T_W_C.translation().x(), .z = T_W_C.translation().z()});
+  latestPose_ = T_W_C;
+  bounds_.extend(toVec3(T_W_C.translation()));
   appendGroundTruth(timestampNs);
 
   const std::size_t interval = std::max(options_.ateMinInterval, estimate_.size() / options_.ateIntervalDivisor);
@@ -76,11 +85,18 @@ void TrajectoryView::appendGroundTruth(std::int64_t untilNs) {
     const Eigen::Vector3d p = (*align_ * (groundTruth_[gtCursor_].T_W_B * T_BS_)).translation();
     if (lastGt_ && (p - *lastGt_).norm() < options_.groundTruthSpacing) continue;
     if (lastGt_) {
-      groundTruthLines_.push_back(vertex(*lastGt_, kGroundTruthColour));
-      groundTruthLines_.push_back(vertex(p, kGroundTruthColour));
+      groundTruthLines_.push_back(vertex(*lastGt_, theme::kGroundTruth));
+      groundTruthLines_.push_back(vertex(p, theme::kGroundTruth));
     }
+    groundTruthXz_.push_back({.x = p.x(), .z = p.z()});
+    bounds_.extend(toVec3(p));
     lastGt_ = p;
   }
+}
+
+void TrajectoryView::rebuildBounds() {
+  bounds_ = {};
+  for (const TimedPose& e : estimate_) bounds_.extend(toVec3(e.pose.translation()));
 }
 
 void TrajectoryView::updateAte() {

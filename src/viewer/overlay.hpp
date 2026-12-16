@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -76,7 +77,8 @@ struct Rgb final {
 /// Keypoint colour: near = green, `maxDepth` and beyond = blue; no stereo match (depth <= 0) = red.
 [[nodiscard]] Rgb depthColor(float depth, float maxDepth);
 
-/// Colour of a map point: `all` = light grey; `local` = cyan when in view, dark grey otherwise.
+/// Colour of a map point: `all` = light grey (theme::kMapPoint); `local` = white when in view, dark grey otherwise.
+/// Never cyan: that is the ground-truth colour.
 [[nodiscard]] Rgb mapPointColor(MapColorMode mode, bool inView);
 
 /// Pixel of the camera-frame point (x, y, z) for a pinhole camera; empty when it is behind the camera or outside the
@@ -96,5 +98,30 @@ struct TopDownFit final {
 
 [[nodiscard]] TopDownFit fitTopDown(const std::vector<TopDownPoint>& points, float canvasWidth, float canvasHeight,
                                     float margin);
+
+/// Axis-aligned bounds in world (x, z); `valid` once one point was added.
+struct TopDownBounds final {
+  double minX = 0.0;
+  double maxX = 0.0;
+  double minZ = 0.0;
+  double maxZ = 0.0;
+  bool valid = false;
+  void extend(double x, double z);
+  void extend(const std::vector<TopDownPoint>& points);
+  /// Grows each axis around its centre to at least `span` metres (no-op when invalid).
+  void padToMinSpan(double span);
+};
+
+/// Same fit for bounds (so that several paths can share one fit). Equal scale on both axes. Invalid bounds: centered.
+[[nodiscard]] TopDownFit fitTopDownBounds(const TopDownBounds& bounds, float canvasWidth, float canvasHeight,
+                                          float margin);
+
+/// Length of a scale bar: the largest of 1, 2, 5 x 10^n metres whose length stays <= `maxPixels` at `pixelsPerMetre`.
+/// 0 when even 1e-3 m is too long or the scale is not positive.
+[[nodiscard]] double scaleBarMetres(double pixelsPerMetre, double maxPixels);
+
+/// True for `maxShown` of `total` indices, spread uniformly (all of them when total <= maxShown). Use it to thin out
+/// match lines: keep the line `index` of `total` when this is true.
+[[nodiscard]] bool keepUniform(std::size_t index, std::size_t total, std::size_t maxShown);
 
 }  // namespace orb::viewer

@@ -36,6 +36,10 @@ std::array<glviz::ColorVertex, kFrustumVertexCount> frustumLines(const Pose3x4& 
   return out;
 }
 
+std::array<glviz::ColorVertex, kFrustumVertexCount> currentCameraLines(const Pose3x4& poseTwc, float keyframeScale) {
+  return frustumLines(poseTwc, keyframeScale * kCurrentCameraScaleFactor, kCurrentCameraColour);
+}
+
 void appendFrustums(std::span<const Pose3x4> poses, float scale, Rgba colour, std::vector<glviz::ColorVertex>& out) {
   out.reserve(out.size() + poses.size() * kFrustumVertexCount);
   for (const auto& pose : poses) {
@@ -80,10 +84,6 @@ std::vector<glviz::ColorVertex> snapshotLines(const MapSnapshot* snapshot, const
   }
   if (options.frustums) {
     appendFrustums(snapshot->keyFramePoses, options.frustumScale, kKeyframeColour, out);
-    if (isValidPose(snapshot->currentPose)) {
-      const auto current = frustumLines(snapshot->currentPose, options.frustumScale, kCurrentCameraColour);
-      out.insert(out.end(), current.begin(), current.end());
-    }
   }
   if (options.covisibility) {
     const auto edges = covisibilityEdges(*snapshot);
