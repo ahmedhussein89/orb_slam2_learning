@@ -97,7 +97,7 @@ class PlaybackGate {
   void set(F&& change) {
     {
       std::scoped_lock lock(mutex_);
-      change(data_);
+      std::forward<F>(change)(data_);
     }
     cv_.notify_all();
   }
@@ -110,7 +110,8 @@ class PlaybackGate {
   mutable std::mutex mutex_;
   std::condition_variable_any cv_;
   Data data_;
-  Clock::time_point lastRelease_{};  ///< When the worker was last let through (the speed cap counts from here).
+  Clock::time_point lastRelease_{
+      Clock::duration::zero()};  ///< When the worker was last let through (the speed cap counts from here).
 };
 
 }  // namespace orb

@@ -26,7 +26,7 @@ class EventQueue {
 
  private:
   std::mutex mutex_;
-  std::vector<T> items_;
+  std::vector<T> items_{};
 };
 
 }  // namespace orb

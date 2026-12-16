@@ -16,7 +16,7 @@ namespace orb {
 /// camera-to-world transform T_wc (position = camera center in the world frame) if that is what evo should read.
 struct TimedPose final {
   std::int64_t timestamp_ns = 0;
-  Sophus::SE3d pose;
+  Sophus::SE3d pose = Sophus::SE3d(Sophus::SO3d(), Eigen::Vector3d::Zero());
 };
 
 /// Nanoseconds to seconds as exact decimal text with 9 decimals, e.g. 1403636579763555584 -> "1403636579.763555584".

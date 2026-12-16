@@ -10,6 +10,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -32,8 +33,9 @@ std::string_view trim(std::string_view s) {
 template <typename T>
 bool parseNumber(std::string_view field, T& out) {
   field = trim(field);
-  const char* end = field.data() + field.size();
-  const auto [ptr, ec] = std::from_chars(field.data(), end, out);
+  const char* first = std::to_address(field.begin());
+  const char* end = std::to_address(field.end());
+  const auto [ptr, ec] = std::from_chars(first, end, out);
   return ec == std::errc{} && ptr == end;
 }
 
@@ -71,7 +73,7 @@ std::expected<std::vector<GroundTruthSample>, IoError> parseEurocGroundTruth(std
     if (!samples.empty() && stamp <= samples.back().timestampNs) {
       return std::unexpected(malformed(lineNumber, "timestamp not increasing"));
     }
-    samples.push_back({stamp, Sophus::SE3d(q, Eigen::Vector3d(v[0], v[1], v[2]))});
+    samples.push_back({.timestampNs = stamp, .T_W_B = Sophus::SE3d(q, Eigen::Vector3d(v[0], v[1], v[2]))});
   }
   return samples;
 }

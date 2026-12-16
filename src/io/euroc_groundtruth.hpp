@@ -19,7 +19,7 @@ namespace orb {
 /// One EuRoC ground-truth sample: timestamp (nanoseconds) and the IMU body pose in the Vicon/Leica world, T_W_B.
 struct GroundTruthSample final {
   std::int64_t timestampNs = 0;
-  Sophus::SE3d T_W_B;
+  Sophus::SE3d T_W_B = Sophus::SE3d(Sophus::SO3d(), Eigen::Vector3d::Zero());
 };
 
 /// Parses the text of `state_groundtruth_estimate0/data.csv`: '#' header and blank lines are skipped; columns are
