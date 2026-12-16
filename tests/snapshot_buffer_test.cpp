@@ -65,7 +65,7 @@ TEST(SnapshotBufferTest, ProducerConsumerSeesMonotonicConsistentSnapshots) {
       last = snap->version;
       ++seenCount;
       // The producer sets timestampNs to n and publishes in order, so the version must equal n.
-      if (snap->version != static_cast<std::uint64_t>(snap->timestampNs)) versionMatches = false;
+      if (std::cmp_not_equal(snap->version, snap->timestampNs)) versionMatches = false;
       // Producer fills every field from the same counter n; check they agree.
       const auto n = static_cast<std::uint32_t>(snap->timestampNs);
       if (snap->width != n || snap->image.size() != n % 16 + 1 || snap->keypoints.size() != 2 * (n % 8)) {

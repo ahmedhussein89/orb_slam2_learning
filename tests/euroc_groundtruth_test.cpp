@@ -15,7 +15,7 @@ namespace {
 
 using Sophus::SE3d;
 
-SE3d rotZ(double angle, const Eigen::Vector3d& t) { return SE3d(Sophus::SO3d::rotZ(angle), t); }
+SE3d rotZ(double angle, const Eigen::Vector3d& t) { return {Sophus::SO3d::rotZ(angle), t}; }
 
 TEST(EurocGroundTruth, ParsesHeaderAndSamples) {
   const auto samples = parseEurocGroundTruth(
@@ -104,10 +104,10 @@ Synthetic makeSynthetic(int count, const std::vector<Eigen::Vector3d>& noise = {
   for (int i = 0; i < count; ++i) {
     const std::int64_t stamp = 1'000'000'000LL + i * 50'000'000LL;
     const SE3d tWb = rotZ(0.3 * i, {2 * std::cos(0.25 * i), 1.5 * std::sin(0.25 * i), 0.05 * i});
-    s.gt.push_back({stamp, tWb});
+    s.gt.push_back({.timestampNs = stamp, .T_W_B = tWb});
     SE3d tSlamC = slamToGt.inverse() * tWb * s.tBs;
     if (!noise.empty()) tSlamC.translation() += noise[static_cast<std::size_t>(i)];
-    s.est.push_back({stamp + 4'000'000LL, tSlamC});  // 4 ms off: within the 20 ms window
+    s.est.push_back({.timestamp_ns = stamp + 4'000'000LL, .pose = tSlamC});  // 4 ms off: within the 20 ms window
   }
   return s;
 }
@@ -116,9 +116,10 @@ TEST(EurocGroundTruth, AteIsZeroForRigidlyMovedTrajectory) {
   const Synthetic s = makeSynthetic(40);
   const auto ate = computeAte(s.est, s.gt, s.tBs);
   ASSERT_TRUE(ate.has_value());
-  EXPECT_EQ(ate->matched, 40U);
-  EXPECT_LT(ate->rmse, 1e-9);
-  EXPECT_LT(ate->max, 1e-9);
+  const AteResult result = ate.value_or(AteResult{});
+  EXPECT_EQ(result.matched, 40U);
+  EXPECT_LT(result.rmse, 1e-9);
+  EXPECT_LT(result.max, 1e-9);
 }
 
 TEST(EurocGroundTruth, AteMatchesHandComputedNoise) {
@@ -132,14 +133,16 @@ TEST(EurocGroundTruth, AteMatchesHandComputedNoise) {
   const Eigen::Vector3d corners[4] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}};
   for (int i = 0; i < 4; ++i) {
     const std::int64_t stamp = 100 + i * 1000;
-    gt.push_back({stamp, SE3d(Sophus::SO3d(), corners[i])});
-    est.push_back({stamp, SE3d(Sophus::SO3d(), corners[i] + Eigen::Vector3d(0, 0, i % 2 != 0 ? -d : d))});
+    gt.push_back({.timestampNs = stamp, .T_W_B = SE3d(Sophus::SO3d(), corners[i])});
+    est.push_back(
+        {.timestamp_ns = stamp, .pose = SE3d(Sophus::SO3d(), corners[i] + Eigen::Vector3d(0, 0, i % 2 != 0 ? -d : d))});
   }
   const auto ate = computeAte(est, gt, tBs);
   ASSERT_TRUE(ate.has_value());
-  EXPECT_NEAR(ate->rmse, d, 1e-12);
-  EXPECT_NEAR(ate->mean, d, 1e-12);
-  EXPECT_NEAR(ate->max, d, 1e-12);
+  const AteResult result = ate.value_or(AteResult{});
+  EXPECT_NEAR(result.rmse, d, 1e-12);
+  EXPECT_NEAR(result.mean, d, 1e-12);
+  EXPECT_NEAR(result.max, d, 1e-12);
 }
 
 TEST(EurocGroundTruth, AteSkipsUnmatchedAndNeedsThreePairs) {
@@ -147,7 +150,7 @@ TEST(EurocGroundTruth, AteSkipsUnmatchedAndNeedsThreePairs) {
   s.est.back().timestamp_ns += 1'000'000'000LL;  // no ground truth within 20 ms
   const auto ate = computeAte(s.est, s.gt, s.tBs);
   ASSERT_TRUE(ate.has_value());
-  EXPECT_EQ(ate->matched, 9U);
+  EXPECT_EQ(ate.value_or(AteResult{}).matched, 9U);
   EXPECT_FALSE(computeAte(std::span(s.est).first(2), s.gt, s.tBs).has_value());
   EXPECT_FALSE(computeAte(s.est, std::span<const GroundTruthSample>{}, s.tBs).has_value());
 }
@@ -198,17 +201,19 @@ TEST(EurocGroundTruth, AteAgreesWithAtePy) {
     const std::int64_t ns =
         std::stoll(stampText.substr(0, dot)) * 1'000'000'000LL + std::stoll(stampText.substr(dot + 1));
     est.push_back(
-        {ns, SE3d(Eigen::Quaterniond(v[6], v[3], v[4], v[5]).normalized(), Eigen::Vector3d(v[0], v[1], v[2]))});
+        {.timestamp_ns = ns,
+         .pose = SE3d(Eigen::Quaterniond(v[6], v[3], v[4], v[5]).normalized(), Eigen::Vector3d(v[0], v[1], v[2]))});
   }
   ASSERT_EQ(est.size(), 12U);
   const SE3d tBs(Eigen::Matrix4d{{0, -1, 0, 0.1}, {1, 0, 0, -0.02}, {0, 0, 1, 0.01}, {0, 0, 0, 1}});
   const auto ate = computeAte(est, *gt, tBs);
   ASSERT_TRUE(ate.has_value());
-  EXPECT_EQ(ate->matched, 12U);
-  EXPECT_NEAR(ate->rmse, 0.028450703464749597, 1e-6);
-  EXPECT_NEAR(ate->mean, 0.026178896601579113, 1e-6);
-  EXPECT_NEAR(ate->median, 0.024585503880434147, 1e-6);
-  EXPECT_NEAR(ate->max, 0.050340033807103106, 1e-6);
+  const AteResult result = ate.value_or(AteResult{});
+  EXPECT_EQ(result.matched, 12U);
+  EXPECT_NEAR(result.rmse, 0.028450703464749597, 1e-6);
+  EXPECT_NEAR(result.mean, 0.026178896601579113, 1e-6);
+  EXPECT_NEAR(result.median, 0.024585503880434147, 1e-6);
+  EXPECT_NEAR(result.max, 0.050340033807103106, 1e-6);
 }
 
 TEST(EurocGroundTruth, AteTieGoesToTheEarlierSample) {
@@ -216,13 +221,16 @@ TEST(EurocGroundTruth, AteTieGoesToTheEarlierSample) {
   const SE3d tBs;
   const Eigen::Vector3d gtPos[4] = {{0, 0, 0}, {1, 0, 0}, {1, 2, 0}, {5, 5, 3}};
   std::vector<GroundTruthSample> gt;
-  for (int i = 0; i < 4; ++i) gt.push_back({i * 1000, SE3d(Sophus::SO3d(), gtPos[i])});
+  gt.reserve(4);
+  for (int i = 0; i < 4; ++i) gt.push_back({.timestampNs = i * 1000, .T_W_B = SE3d(Sophus::SO3d(), gtPos[i])});
   std::vector<TimedPose> est;
-  for (int i = 0; i < 3; ++i) est.push_back({i * 1000 + 500, SE3d(Sophus::SO3d(), gtPos[i])});
+  est.reserve(3);
+  for (int i = 0; i < 3; ++i) est.push_back({.timestamp_ns = i * 1000 + 500, .pose = SE3d(Sophus::SO3d(), gtPos[i])});
   const auto ate = computeAte(est, gt, tBs, 1000);
   ASSERT_TRUE(ate.has_value());
-  EXPECT_EQ(ate->matched, 3U);
-  EXPECT_LT(ate->rmse, 1e-9);
+  const AteResult result = ate.value_or(AteResult{});
+  EXPECT_EQ(result.matched, 3U);
+  EXPECT_LT(result.rmse, 1e-9);
 }
 
 }  // namespace

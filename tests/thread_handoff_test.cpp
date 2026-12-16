@@ -52,8 +52,8 @@ class Worker {
   Worker(PlaybackGate& gate, std::size_t nFrames)
       : thread_([this, &gate, nFrames](const std::stop_token& stop) {
           for (std::size_t i = 0; i < nFrames && !stop.stop_requested(); ++i) {
-            poses.push({.timestampNs = static_cast<std::int64_t>(i), .x = static_cast<double>(i)});
-            frames.publish(makeFrame(i));
+            poses_.push({.timestampNs = static_cast<std::int64_t>(i), .x = static_cast<double>(i)});
+            frames_.publish(makeFrame(i));
             if (i + 1 < nFrames && !gate.waitForNext(stop)) break;
           }
           gate.finish();
@@ -64,10 +64,12 @@ class Worker {
     thread_.join();
   }
 
-  SnapshotBuffer<FrameSnapshot> frames;
-  EventQueue<Pose> poses;
+  SnapshotBuffer<FrameSnapshot>& frames() { return frames_; }
+  EventQueue<Pose>& poses() { return poses_; }
 
  private:
+  SnapshotBuffer<FrameSnapshot> frames_;
+  EventQueue<Pose> poses_;
   std::jthread thread_;  // last
 };
 
@@ -81,8 +83,8 @@ TEST(ThreadHandoffTest, PlayingDeliversEveryPoseOnceInOrderAndOnlyConsistentFram
   bool monotonic = true;
   bool consistent = true;
   const bool finished = waitUntil([&] {
-    for (const Pose& p : worker.poses.drain()) received.push_back(p);
-    if (const auto frame = worker.frames.latest()) {
+    for (const Pose& p : worker.poses().drain()) received.push_back(p);
+    if (const auto frame = worker.frames().latest()) {
       monotonic = monotonic && frame->version >= lastVersion;
       consistent = consistent && isConsistent(*frame);
       lastVersion = frame->version;
@@ -90,28 +92,28 @@ TEST(ThreadHandoffTest, PlayingDeliversEveryPoseOnceInOrderAndOnlyConsistentFram
     return gate.state().finished;
   });
   ASSERT_TRUE(finished);
-  for (const Pose& p : worker.poses.drain()) received.push_back(p);
+  for (const Pose& p : worker.poses().drain()) received.push_back(p);
   worker.stop();
 
   EXPECT_TRUE(monotonic);
   EXPECT_TRUE(consistent);
   ASSERT_EQ(received.size(), kFrames) << "the queue must not lose events when the consumer skips frames";
   for (std::size_t i = 0; i < kFrames; ++i) EXPECT_EQ(received[i].timestampNs, static_cast<std::int64_t>(i));
-  EXPECT_EQ(worker.frames.version(), kFrames);
+  EXPECT_EQ(worker.frames().version(), kFrames);
 }
 
 TEST(ThreadHandoffTest, PausedWorkerPublishesOneFramePerStep) {
   PlaybackGate gate;  // paused
   Worker worker(gate, 100);
-  ASSERT_TRUE(waitUntil([&] { return worker.frames.version() == 1; }));  // frame 0 is shown without a step
+  ASSERT_TRUE(waitUntil([&] { return worker.frames().version() == 1; }));  // frame 0 is shown without a step
   settle();
-  EXPECT_EQ(worker.frames.version(), 1U);
+  EXPECT_EQ(worker.frames().version(), 1U);
   for (std::uint64_t n = 2; n <= 5; ++n) {
     gate.step();
-    ASSERT_TRUE(waitUntil([&] { return worker.frames.version() == n; }));
+    ASSERT_TRUE(waitUntil([&] { return worker.frames().version() == n; }));
     settle();
-    EXPECT_EQ(worker.frames.version(), n);
-    EXPECT_EQ(worker.frames.latest()->timestampNs, static_cast<std::int64_t>(n - 1));
+    EXPECT_EQ(worker.frames().version(), n);
+    EXPECT_EQ(worker.frames().latest()->timestampNs, static_cast<std::int64_t>(n - 1));
   }
   worker.stop();
 }
@@ -119,34 +121,34 @@ TEST(ThreadHandoffTest, PausedWorkerPublishesOneFramePerStep) {
 TEST(ThreadHandoffTest, ClosingTheWindowWhilePausedJoinsCleanly) {
   PlaybackGate gate;
   Worker worker(gate, 100);
-  ASSERT_TRUE(waitUntil([&] { return worker.frames.version() == 1; }));
+  ASSERT_TRUE(waitUntil([&] { return worker.frames().version() == 1; }));
   settle();
   worker.stop();  // the "window closed" path: request_stop wakes the gate wait, join returns
   EXPECT_TRUE(gate.state().finished);
-  EXPECT_EQ(worker.frames.version(), 1U);
+  EXPECT_EQ(worker.frames().version(), 1U);
 }
 
 TEST(ThreadHandoffTest, ClosingTheWindowWhilePlayingJoinsCleanly) {
   PlaybackGate gate(true);
   Worker worker(gate, 1'000'000);
-  ASSERT_TRUE(waitUntil([&] { return worker.frames.version() > 50; }));
+  ASSERT_TRUE(waitUntil([&] { return worker.frames().version() > 50; }));
   worker.stop();
   EXPECT_TRUE(gate.state().finished);
-  const std::uint64_t atStop = worker.frames.version();
+  const std::uint64_t atStop = worker.frames().version();
   settle();
-  EXPECT_EQ(worker.frames.version(), atStop) << "nothing is published after the join";
+  EXPECT_EQ(worker.frames().version(), atStop) << "nothing is published after the join";
 }
 
 TEST(ThreadHandoffTest, AFrameHeldByTheWindowStaysUntouchedWhileTheWorkerPublishesMore) {
   PlaybackGate gate;  // paused: frame 0 is published, then the worker waits
   Worker worker(gate, 10);
-  ASSERT_TRUE(waitUntil([&] { return worker.frames.version() == 1; }));
-  const std::shared_ptr<const FrameSnapshot> held = worker.frames.latest();
+  ASSERT_TRUE(waitUntil([&] { return worker.frames().version() == 1; }));
+  const std::shared_ptr<const FrameSnapshot> held = worker.frames().latest();
   ASSERT_NE(held, nullptr);
   gate.play();
   ASSERT_TRUE(waitUntil([&] { return gate.state().finished; }));
   worker.stop();
-  EXPECT_EQ(worker.frames.version(), 10U);
+  EXPECT_EQ(worker.frames().version(), 10U);
   EXPECT_EQ(held->timestampNs, 0);
   EXPECT_TRUE(isConsistent(*held));
 }
