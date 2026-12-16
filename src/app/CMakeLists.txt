@@ -1,6 +1,9 @@
 # stereo_euroc: main executable. Loads a EuRoC sequence, rectifies stereo pairs, runs SLAM.
 add_executable(stereo_euroc
   main.cpp
+  options.cpp
+  pipeline.cpp
+  show_session.cpp
 )
 
 target_link_libraries(stereo_euroc PRIVATE
