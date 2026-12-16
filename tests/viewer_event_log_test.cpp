@@ -152,12 +152,15 @@ TEST(FrameStatsCache, FindsByFrameIndexAndForgetsOverwritten) {
     cache.add(s);
   }
   EXPECT_EQ(cache.find(1), nullptr);  // overwritten by frame 5
-  ASSERT_NE(cache.find(5), nullptr);
-  EXPECT_EQ(cache.find(5)->inliers, 50);
-  ASSERT_NE(cache.find(2), nullptr);
-  EXPECT_EQ(cache.find(2)->inliers, 20);
-  ASSERT_NE(cache.latest(), nullptr);
-  EXPECT_EQ(cache.latest()->frameIndex, 5U);
+  const FrameStats* const found5 = cache.find(5);
+  ASSERT_NE(found5, nullptr);
+  EXPECT_EQ(found5->inliers, 50);
+  const FrameStats* const found2 = cache.find(2);
+  ASSERT_NE(found2, nullptr);
+  EXPECT_EQ(found2->inliers, 20);
+  const FrameStats* const latest = cache.latest();
+  ASSERT_NE(latest, nullptr);
+  EXPECT_EQ(latest->frameIndex, 5U);
 }
 
 TEST(StatusModel, FeedUpdatesAllParts) {

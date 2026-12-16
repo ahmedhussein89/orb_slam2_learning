@@ -290,7 +290,9 @@ TEST(GlvizSceneView, PointBufferDoublesAndStillRendersAfterGrowth) {
   // `count` points far outside the view (clipped) and one visible point last.
   const auto makePoints = [](std::size_t count, std::uint8_t green) {
     std::vector<glviz::ColorVertex> points(count, glviz::ColorVertex{5.0F, 5.0F, 0.0F, 1, 1, 1, 255});
-    points.back() = {kNdcX, kNdcY, 0.0F, 0, green, 0, 255};
+    if (!points.empty()) {
+      points.back() = {kNdcX, kNdcY, 0.0F, 0, green, 0, 255};
+    }
     return points;
   };
 
