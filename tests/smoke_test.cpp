@@ -23,7 +23,7 @@ struct Se3Functor {
   }
 
   template <typename T>
-  bool Minus(const T* y, const T* x, T* y_minus_x) const {
+  static bool Minus(const T* y, const T* x, T* y_minus_x) {
     const Eigen::Map<const Sophus::SE3<T>> pose_y(y);
     const Eigen::Map<const Sophus::SE3<T>> pose_x(x);
     Eigen::Map<Eigen::Matrix<T, 6, 1>> result(y_minus_x);

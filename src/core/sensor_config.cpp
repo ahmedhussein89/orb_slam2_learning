@@ -1,6 +1,7 @@
 #include "core/sensor_config.hpp"
 
 #include <Eigen/Geometry>
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -151,20 +152,16 @@ Result<std::vector<double>> readList(const std::vector<Line>& lines, const std::
 
 Result<Sophus::SE3d> readExtrinsics(const std::vector<Line>& lines) {
   const std::string key = "T_BS";
-  std::optional<std::size_t> start;
-  for (std::size_t i = 0; i < lines.size(); ++i) {
-    if (lines[i].indent == 0 && lines[i].text.starts_with("T_BS:")) {
-      start = i;
-      break;
-    }
-  }
-  if (!start) return missing(key);
+  const auto found =
+      std::ranges::find_if(lines, [](const Line& line) { return line.indent == 0 && line.text.starts_with("T_BS:"); });
+  if (found == lines.end()) return missing(key);
+  const std::size_t start = static_cast<std::size_t>(found - lines.begin());
 
   // The block is every following line that is indented.
-  std::size_t end = *start + 1;
+  std::size_t end = start + 1;
   while (end < lines.size() && lines[end].indent > 0) ++end;
 
-  const auto data = findValue(lines, "data", *start + 1, end, false);
+  const auto data = findValue(lines, "data", start + 1, end, false);
   if (!data) return missing("T_BS.data");
   const auto numbers = parseList(*data);
   if (!numbers) return invalid("T_BS.data", "expected a list of 16 numbers");
