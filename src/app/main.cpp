@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -237,13 +238,13 @@ class ShowSession final {
     return std::unexpected(
         "--show needs the glviz viewer: configure with ORB_BUILD_VIEWER=ON and the vcpkg feature 'viewer'");
   }
-  [[nodiscard]] static std::string glVersion() { return {}; }
-  static void setGroundTruth(std::vector<orb::GroundTruthSample>, const Sophus::SE3d&) {}
-  static void runWindow(orb::PlaybackGate&) {}
-  static void addEstimatedPose(std::int64_t, const Sophus::SE3d&) {}
-  static void publish(const orb::StereoImages&, const orb::StereoImages&, std::size_t, std::size_t, std::int64_t) {}
-  static void setTracking(const orb::Frame&, const orb::TrackingResult&, const orb::VoMap&, cv::Size, double, double,
-                          std::size_t, std::size_t) {}
+  [[nodiscard]] std::string glVersion() const { return {}; }
+  void setGroundTruth(const std::vector<orb::GroundTruthSample>&, const Sophus::SE3d&) {}
+  void runWindow(orb::PlaybackGate&) {}
+  void addEstimatedPose(std::int64_t, const Sophus::SE3d&) {}
+  void publish(const orb::StereoImages&, const orb::StereoImages&, std::size_t, std::size_t, std::int64_t) {}
+  void setTracking(const orb::Frame&, const orb::TrackingResult&, const orb::VoMap&, cv::Size, double, double,
+                   std::size_t, std::size_t) {}
 };
 
 }  // namespace
@@ -634,9 +635,14 @@ class Pipeline final {
 }  // namespace
 
 int main(int argc, char* argv[]) {
-  const auto options = parseOptions(argc, argv);
-  if (!options) {
-    return options.error();
+  try {
+    const auto options = parseOptions(argc, argv);
+    if (!options) {
+      return options.error();
+    }
+    return run(*options);
+  } catch (...) {
+    // Same outcome as before the catch: an uncaught exception terminates the process.
+    std::terminate();
   }
-  return run(*options);
 }
