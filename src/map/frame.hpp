@@ -48,15 +48,18 @@ struct Frame final {
 };
 
 /// Settings for building a frame.
+/// ORB-SLAM2 `ThDepth` default (see `FrameParams::thDepthFactor`).
+inline constexpr double kDefaultThDepth = 35.0;
+
 struct FrameParams final {
   /// ORB-SLAM2 `ThDepth`: the close/far limit in baselines. The paper text says 40, the code and EuRoC.yaml use 35;
   /// we follow the code.
-  double thDepthFactor = 35.0;
+  double thDepthFactor = kDefaultThDepth;
   StereoMatchParams stereo{};
 };
 
 /// Convenience overload for the left keypoints of a frame.
-[[nodiscard]] std::vector<std::uint32_t> featuresInArea(const Frame& frame, float x, float y, float radius,
+[[nodiscard]] std::vector<std::uint32_t> featuresInArea(const Frame& frame, float xPx, float yPx, float radius,
                                                         int minLevel = 0, int maxLevel = -1);
 
 /// 3D point of keypoint `index` in camera coordinates from its stereo depth. Empty if the keypoint has no stereo match.

@@ -4,17 +4,17 @@ namespace orb {
 
 Eigen::Vector2d StereoCamera::project(const Eigen::Vector3d& pCam) const noexcept {
   const double invZ = 1.0 / pCam.z();
-  return {fx * pCam.x() * invZ + cx, fy * pCam.y() * invZ + cy};
+  return {(fx * pCam.x() * invZ) + cx, (fy * pCam.y() * invZ) + cy};
 }
 
 Eigen::Vector3d StereoCamera::projectStereo(const Eigen::Vector3d& pCam) const noexcept {
   const Eigen::Vector2d left = project(pCam);
-  const double uRight = left.x() - bf / pCam.z();
+  const double uRight = left.x() - (bf / pCam.z());
   return {left.x(), left.y(), uRight};
 }
 
-Eigen::Vector3d StereoCamera::unproject(double u, double v, double depth) const noexcept {
-  return {(u - cx) * depth / fx, (v - cy) * depth / fy, depth};
+Eigen::Vector3d StereoCamera::unproject(double pixelX, double pixelY, double depth) const noexcept {
+  return {(pixelX - cx) * depth / fx, (pixelY - cy) * depth / fy, depth};
 }
 
 std::optional<double> StereoCamera::depth(double disparity) const noexcept {

@@ -12,7 +12,7 @@ struct StereoCamera final {
   double fy = 0.0;
   double cx = 0.0;
   double cy = 0.0;
-  double bf = 0.0;  ///< Baseline [m] times fx [px] (`bf` in ORB-SLAM2).
+  double bf = 0.0;  ///< Baseline [m] times fx [pixelX] (`bf` in ORB-SLAM2).
 
   /// Stereo baseline [m].
   [[nodiscard]] double baseline() const noexcept { return bf / fx; }
@@ -24,10 +24,10 @@ struct StereoCamera final {
   /// 0.
   [[nodiscard]] Eigen::Vector3d projectStereo(const Eigen::Vector3d& pCam) const noexcept;
 
-  /// Point in camera coordinates from a left pixel (u, v) and its depth z [m]. Inverse of project().
-  [[nodiscard]] Eigen::Vector3d unproject(double u, double v, double depth) const noexcept;
+  /// Point in camera coordinates from a left pixel (pixelX, pixelY) and its depth z [m]. Inverse of project().
+  [[nodiscard]] Eigen::Vector3d unproject(double pixelX, double pixelY, double depth) const noexcept;
 
-  /// Depth [m] from disparity uL - uR [px]: bf / disparity. Empty when disparity <= 0 (no valid stereo match).
+  /// Depth [m] from disparity uL - uR [pixelX]: bf / disparity. Empty when disparity <= 0 (no valid stereo match).
   [[nodiscard]] std::optional<double> depth(double disparity) const noexcept;
 };
 

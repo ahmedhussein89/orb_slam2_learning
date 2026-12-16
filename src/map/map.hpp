@@ -32,14 +32,14 @@ class Map final {
 
   [[nodiscard]] const SlotMap<KeyFrame>& keyFrames() const { return keyFrameArena; }
   [[nodiscard]] const SlotMap<MapPoint>& mapPoints() const { return mapPointArena; }
-  [[nodiscard]] const KeyFrame* keyFrame(KeyFrameId id) const { return keyFrameArena.get(id); }
-  [[nodiscard]] const MapPoint* mapPoint(MapPointId id) const { return mapPointArena.get(id); }
+  [[nodiscard]] const KeyFrame* keyFrame(KeyFrameId handle) const { return keyFrameArena.get(handle); }
+  [[nodiscard]] const MapPoint* mapPoint(MapPointId handle) const { return mapPointArena.get(handle); }
 
   /// Goes up on every change of the map (for snapshot publishers: "did anything change?").
   [[nodiscard]] std::uint64_t revision() const { return mapRevision; }
 
-  /// Up to `n` neighbors of `id` in the covisibility graph, strongest first. Empty for a stale ID.
-  [[nodiscard]] std::vector<KeyFrameId> bestCovisibleKeyFrames(KeyFrameId id, std::size_t n) const;
+  /// Up to `count` neighbors of `handle` in the covisibility graph, strongest first. Empty for a stale ID.
+  [[nodiscard]] std::vector<KeyFrameId> bestCovisibleKeyFrames(KeyFrameId handle, std::size_t count) const;
 
   /// Debug check of the map invariants: observations agree on both sides, every ID in the map is live, every point has
   /// at least one observation and its reference keyframe among them, at most one observation per keyframe and point,
@@ -74,16 +74,16 @@ class Map final {
   /// Returns false for a stale ID.
   bool updateMapPoint(MapPointId point);
 
-  /// Recomputes the covisibility edges of `id` from the points it observes (weight = shared points) and mirrors them in
-  /// the neighbors (edges to `id` that disappeared are removed there too). Returns false for a stale ID.
-  bool updateCovisibility(KeyFrameId id);
+  /// Recomputes the covisibility edges of `handle` from the points it observes (weight = shared points) and mirrors
+  /// them in the neighbors (edges to `handle` that disappeared are removed there too). Returns false for a stale ID.
+  bool updateCovisibility(KeyFrameId handle);
 
   /// Erases every keyframe and map point (all IDs become stale). The serial counter keeps counting.
   void clear();
 
  private:
-  KeyFrame* mutableKeyFrame(KeyFrameId id) { return keyFrameArena.get(id); }
-  MapPoint* mutableMapPoint(MapPointId id) { return mapPointArena.get(id); }
+  KeyFrame* mutableKeyFrame(KeyFrameId handle) { return keyFrameArena.get(handle); }
+  MapPoint* mutableMapPoint(MapPointId handle) { return mapPointArena.get(handle); }
   /// Sorts edges by weight (descending), then serial (ascending).
   static void sortEdges(std::vector<CovisibilityEdge>& edges);
 
@@ -99,15 +99,15 @@ class Map final {
 class SharedMap final {
  public:
   template <class F>
-  auto read(const F& f) const {
+  auto read(const F& func) const {
     const std::shared_lock lock(mutex);
-    return f(std::as_const(map));
+    return func(std::as_const(map));
   }
 
   template <class F>
-  auto write(const F& f) {
+  auto write(const F& func) {
     const std::unique_lock lock(mutex);
-    return f(map);
+    return func(map);
   }
 
  private:

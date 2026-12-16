@@ -15,13 +15,37 @@
 
 namespace orb {
 
+namespace detail {
+// Defaults of `KeyFrameDecisionParams` and `TrackerParams`.
+inline constexpr int kMaxTrackedClose = 100;
+inline constexpr int kMinNonTrackedClose = 70;
+inline constexpr double kReferenceRatio = 0.75;
+inline constexpr int kKeyFrameMinInliers = 15;
+inline constexpr float kSearchRadius = 7.0F;
+inline constexpr int kMinMatches = 20;
+inline constexpr float kWidenFactor = 2.0F;
+inline constexpr float kFallbackFactor = 4.0F;
+inline constexpr int kMinInliers = 10;
+inline constexpr int kMinInitPoints = 50;
+inline constexpr int kMinNewPoints = 100;
+inline constexpr int kMaxLostFrames = 10;
+inline constexpr int kMaxLocalKeyFrames = 80;
+inline constexpr int kCovisibleNeighbors = 10;
+inline constexpr float kLocalMapRadius = 4.0F;
+inline constexpr float kLocalMapNnRatio = 0.8F;
+inline constexpr int kMinLocalMapInliers = 30;
+}  // namespace detail
+
 /// Stereo keyframe decision (the original's `NeedNewKeyFrame` for stereo, single-thread: local mapping is always idle,
 /// so only the "enough reason" conditions remain).
 struct KeyFrameDecisionParams final {
-  int maxTrackedClose = 100;     ///< "Few close points tracked": fewer than this many ...
-  int minNonTrackedClose = 70;   ///< ... and more than this many close points could become new map points.
-  double referenceRatio = 0.75;  ///< Or: fewer inliers than this fraction of the reference keyframe's points.
-  int minInliers = 15;           ///< Never with this many inliers or fewer (the pose is too weak to anchor points).
+  int maxTrackedClose = detail::kMaxTrackedClose;  ///< "Few close points tracked": fewer than this many ...
+  int minNonTrackedClose =
+      detail::kMinNonTrackedClose;  ///< ... and more than this many close points could become new map points.
+  double referenceRatio =
+      detail::kReferenceRatio;  ///< Or: fewer inliers than this fraction of the reference keyframe's points.
+  int minInliers =
+      detail::kKeyFrameMinInliers;  ///< Never with this many inliers or fewer (the pose is too weak to anchor points).
 };
 
 /// Counts of the tracked frame that drive the keyframe decision. "Close" = stereo depth in (0, thDepth).
@@ -41,32 +65,34 @@ struct KeyFrameDecisionInput final {
 struct TrackerParams final {
   /// Search radius [px, level 0] of the motion model search (`th` = 7 in the original). It is scaled by the pyramid
   /// level of each point.
-  float searchRadius = 7.0F;
+  float searchRadius = detail::kSearchRadius;
   /// If the first search finds fewer than `minMatches` matches, it is repeated with `searchRadius * widenFactor`.
-  int minMatches = 20;
-  float widenFactor = 2.0F;
+  int minMatches = detail::kMinMatches;
+  float widenFactor = detail::kWidenFactor;
   /// Fallback when the motion model fails (no velocity yet, or too few matches): search around the last pose with
   /// `searchRadius * fallbackFactor`. Stands in for the original's bag-of-words reference frame tracking (Phase 5/8).
-  float fallbackFactor = 4.0F;
-  int minInliers = 10;  ///< Motion model / fallback pose accepted if at least this many matches survive.
+  float fallbackFactor = detail::kFallbackFactor;
+  int minInliers =
+      detail::kMinInliers;  ///< Motion model / fallback pose accepted if at least this many matches survive.
   /// Map initialization needs at least this many keypoints with valid depth. (The original wants 500 keypoints; the
   /// stereo matches are fewer on a poor frame, 50 is enough to start and a robust lower bound for tests.)
-  int minInitPoints = 50;
+  int minInitPoints = detail::kMinInitPoints;
   /// New points from stereo depth (temporary points of the last frame, new map points of a keyframe): free keypoints
   /// with a depth, nearest first: at least this many, and all the close ones (depth < `Frame::thDepth`).
-  int minNewPoints = 100;
+  int minNewPoints = detail::kMinNewPoints;
   /// After this many frames in a row without a pose the map is dropped and the tracker initializes again, at the last
   /// good pose, from the next frame with enough depth.
-  int maxLostFrames = 10;
+  int maxLostFrames = detail::kMaxLostFrames;
 
   /// Local map: at most this many keyframes; each keyframe that shares points with the frame adds its strongest
   /// covisible neighbor among its best `covisibleNeighbors`.
-  int maxLocalKeyFrames = 80;
-  int covisibleNeighbors = 10;
+  int maxLocalKeyFrames = detail::kMaxLocalKeyFrames;
+  int covisibleNeighbors = detail::kCovisibleNeighbors;
   /// Local map search radius [px, level 0] (original: th = 1 times 4, the radius for points not seen head-on).
-  float localMapRadius = 4.0F;
-  float localMapNnRatio = 0.8F;  ///< Ratio test of the local map search (original: 0.8).
-  int minLocalMapInliers = 30;   ///< Frame tracked if at least this many map points are inliers after the local map.
+  float localMapRadius = detail::kLocalMapRadius;
+  float localMapNnRatio = detail::kLocalMapNnRatio;  ///< Ratio test of the local map search (original: 0.8).
+  int minLocalMapInliers =
+      detail::kMinLocalMapInliers;  ///< Frame tracked if at least this many map points are inliers after the local map.
 
   KeyFrameDecisionParams keyFrame{};
 

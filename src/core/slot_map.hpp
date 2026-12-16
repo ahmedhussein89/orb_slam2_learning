@@ -56,27 +56,33 @@ class SlotMap final {
     return {.index = index, .generation = 0};
   }
 
-  /// Destroys the object of `id` and bumps the generation of its slot. Returns false (and does nothing) for a stale or
-  /// invalid ID. A slot whose generation reaches `kRetired` is never reused (no ID can ever match it again).
-  bool erase(Id id) {
-    Slot* slot = liveSlot(id);
-    if (slot == nullptr) return false;
-    release(id.index);
+  /// Destroys the object of `slotId` and bumps the generation of its slot. Returns false (and does nothing) for a stale
+  /// or invalid ID. A slot whose generation reaches `kRetired` is never reused (no ID can ever match it again).
+  bool erase(Id slotId) {
+    Slot* slot = liveSlot(slotId);
+    if (slot == nullptr) {
+      return false;
+    }
+    release(slotId.index);
     return true;
   }
 
-  /// The object of `id`, or nullptr if the ID is stale or invalid.
-  [[nodiscard]] T* get(Id id) {
-    Slot* slot = liveSlot(id);
-    if (slot == nullptr || !slot->value) return nullptr;
+  /// The object of `slotId`, or nullptr if the ID is stale or invalid.
+  [[nodiscard]] T* get(Id slotId) {
+    Slot* slot = liveSlot(slotId);
+    if (slot == nullptr || !slot->value) {
+      return nullptr;
+    }
     return &*slot->value;
   }
-  [[nodiscard]] const T* get(Id id) const {
-    const Slot* slot = liveSlot(id);
-    if (slot == nullptr || !slot->value) return nullptr;
+  [[nodiscard]] const T* get(Id slotId) const {
+    const Slot* slot = liveSlot(slotId);
+    if (slot == nullptr || !slot->value) {
+      return nullptr;
+    }
     return &*slot->value;
   }
-  [[nodiscard]] bool contains(Id id) const { return liveSlot(id) != nullptr; }
+  [[nodiscard]] bool contains(Id slotId) const { return liveSlot(slotId) != nullptr; }
 
   [[nodiscard]] std::size_t size() const { return liveCount; }
   [[nodiscard]] bool empty() const { return liveCount == 0; }
@@ -95,19 +101,23 @@ class SlotMap final {
     }
   }
 
-  /// Calls `f(id, object)` for every live object in slot index order. The callable must not insert or erase.
+  /// Calls `func(slotId, object)` for every live object in slot index order. The callable must not insert or erase.
   template <class F>
-  void forEach(F f) {
+  void forEach(F func) {
     for (std::size_t i = 0; i < slots.size(); ++i) {
       Slot& slot = slots[i];
-      if (slot.value) f(Id{.index = static_cast<std::uint32_t>(i), .generation = slot.generation}, *slot.value);
+      if (slot.value) {
+        func(Id{.index = static_cast<std::uint32_t>(i), .generation = slot.generation}, *slot.value);
+      }
     }
   }
   template <class F>
-  void forEach(F f) const {
+  void forEach(F func) const {
     for (std::size_t i = 0; i < slots.size(); ++i) {
       const Slot& slot = slots[i];
-      if (slot.value) f(Id{.index = static_cast<std::uint32_t>(i), .generation = slot.generation}, *slot.value);
+      if (slot.value) {
+        func(Id{.index = static_cast<std::uint32_t>(i), .generation = slot.generation}, *slot.value);
+      }
     }
   }
 
@@ -115,7 +125,7 @@ class SlotMap final {
   [[nodiscard]] std::vector<Id> ids() const {
     std::vector<Id> out;
     out.reserve(liveCount);
-    forEach([&out](Id id, const T&) { out.push_back(id); });
+    forEach([&out](Id slotId, const T&) { out.push_back(slotId); });
     return out;
   }
 
@@ -133,18 +143,24 @@ class SlotMap final {
     Slot& slot = slots[index];
     slot.value.reset();
     --liveCount;
-    if (++slot.generation != kRetired) freeSlots.push_back(index);
+    if (++slot.generation != kRetired) {
+      freeSlots.push_back(index);
+    }
   }
 
-  [[nodiscard]] Slot* liveSlot(Id id) {
-    if (id.index >= slots.size()) return nullptr;
-    Slot& slot = slots[id.index];
-    return slot.value && slot.generation == id.generation ? &slot : nullptr;
+  [[nodiscard]] Slot* liveSlot(Id slotId) {
+    if (slotId.index >= slots.size()) {
+      return nullptr;
+    }
+    Slot& slot = slots[slotId.index];
+    return slot.value && slot.generation == slotId.generation ? &slot : nullptr;
   }
-  [[nodiscard]] const Slot* liveSlot(Id id) const {
-    if (id.index >= slots.size()) return nullptr;
-    const Slot& slot = slots[id.index];
-    return slot.value && slot.generation == id.generation ? &slot : nullptr;
+  [[nodiscard]] const Slot* liveSlot(Id slotId) const {
+    if (slotId.index >= slots.size()) {
+      return nullptr;
+    }
+    const Slot& slot = slots[slotId.index];
+    return slot.value && slot.generation == slotId.generation ? &slot : nullptr;
   }
 
   std::vector<Slot> slots;

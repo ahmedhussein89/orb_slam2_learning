@@ -5,19 +5,20 @@
 
 namespace orb {
 
-std::vector<std::uint32_t> featuresInArea(const Frame& frame, float x, float y, float radius, int minLevel,
+std::vector<std::uint32_t> featuresInArea(const Frame& frame, float xPx, float yPx, float radius, int minLevel,
                                           int maxLevel) {
-  return featuresInArea(frame.grid, frame.keypoints, x, y, radius, minLevel, maxLevel);
+  return featuresInArea(frame.grid, frame.keypoints, xPx, yPx, radius, minLevel, maxLevel);
 }
 
 std::optional<Eigen::Vector3d> unprojectKeypoint(const Frame& frame, std::size_t index) {
   assert(index < frame.keypoints.size());
-  const float z = frame.depth[index];
-  if (z <= 0.0F) {
+  const float depthZ = frame.depth[index];
+  if (depthZ <= 0.0F) {
     return std::nullopt;
   }
-  const cv::Point2f& pt = frame.keypoints[index].pt;
-  return frame.camera.unproject(static_cast<double>(pt.x), static_cast<double>(pt.y), static_cast<double>(z));
+  const cv::Point2f& point = frame.keypoints[index].pt;
+  return frame.camera.unproject(static_cast<double>(point.x), static_cast<double>(point.y),
+                                static_cast<double>(depthZ));
 }
 
 Frame buildFrame(const cv::Mat& left, const cv::Mat& right, std::int64_t timestampNs, const StereoCamera& camera,
