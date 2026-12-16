@@ -1,3 +1,5 @@
+/// @file
+/// Small statistics over a `Frame` for logging.
 #pragma once
 
 #include "map/frame.hpp"

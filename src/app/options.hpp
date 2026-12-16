@@ -1,3 +1,5 @@
+/// @file
+/// Command line options of the `stereo_euroc` app.
 #pragma once
 
 #include <cstddef>
@@ -8,26 +10,28 @@
 
 namespace orb::app {
 
-inline constexpr std::size_t kDefaultSaveEvery = 50;
-inline constexpr int kDefaultLineStep = 20;
+inline constexpr std::size_t kDefaultSaveEvery = 50;  ///< Default of `Options::saveEvery`.
+inline constexpr int kDefaultLineStep = 20;           ///< Default of `Options::lineStep` [px].
 
+/// Parsed command line. Flags with a `--name` form are named in the field comments.
 struct Options final {
-  std::filesystem::path settingsPath;
-  std::filesystem::path sequenceDir;
-  std::filesystem::path outputDir;
-  std::filesystem::path depthDir;                              ///< Empty = no depth overlay dump.
+  std::filesystem::path settingsPath;  ///< Camera settings file (`EuRoC.yaml`, OpenCV YAML format).
+  std::filesystem::path sequenceDir;   ///< EuRoC sequence directory (ASL format).
+  std::filesystem::path outputDir;     ///< Where the saved image pairs go.
+  std::filesystem::path depthDir;      ///< Empty = no depth overlay dump.
   std::filesystem::path trajectoryPath{"trajectory_tum.txt"};  ///< TUM output of --track.
   std::size_t maxFrames = 0;                                   ///< 0 = all frames.
-  std::size_t saveEvery = kDefaultSaveEvery;
-  int lineStep = kDefaultLineStep;
-  bool verbose = false;
-  std::string layoutPath;  ///< ImGui layout file of --show (UTF-8). Empty = the layout is not saved.
+  std::size_t saveEvery = kDefaultSaveEvery;                   ///< Save every N-th pair to `outputDir` and `depthDir`.
+  int lineStep = kDefaultLineStep;  ///< Row spacing of the check lines drawn on saved pairs [px].
+  bool verbose = false;             ///< Verbose logging.
+  std::string layoutPath;           ///< ImGui layout file of --show (UTF-8). Empty = the layout is not saved.
   bool show = false;
   bool autoplay = false;  ///< --show: start playing without pressing P.
   bool track = false;
 };
 
 /// Parses the command line. On `--help` or a bad flag the error is the exit code to return (0 for `--help`).
+/// @param args The arguments including the program name (`argv` as a span).
 [[nodiscard]] std::expected<Options, int> parseOptions(std::span<char* const> args);
 
 }  // namespace orb::app

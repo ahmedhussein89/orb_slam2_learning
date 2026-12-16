@@ -1,3 +1,5 @@
+/// @file
+/// `Map` (keyframes and map points) and `SharedMap` (the map behind a shared mutex).
 #pragma once
 
 #include "core/slot_map.hpp"
@@ -22,23 +24,32 @@ namespace orb {
 /// Not thread safe on its own: share it through `SharedMap` (one shared mutex). Iteration is in slot order, so a
 /// single-thread run is deterministic. Each object gets a creation serial from one counter that only goes up (it
 /// survives `clear`); use it for ordering and markers, the ID only for lookup.
+///
+/// Locking: the const functions are the read side, the non-const ones the write side. Reach the map through
+/// `SharedMap::read` / `SharedMap::write` from any thread that does not own it exclusively. Pointers returned by
+/// `keyFrame` / `mapPoint` are valid only while that lock is held and no write happens.
 class Map final {
  public:
   /// Covisibility edges need at least this many shared points (if a keyframe has none that strong, it keeps one edge
   /// to its strongest neighbor).
   static constexpr int kMinCovisibilityWeight = 15;
 
-  // ---- Read ----
+  // ---- Read (shared lock) ----
 
+  /// All keyframes (iterate in slot order with `SlotMap::forEach`).
   [[nodiscard]] const SlotMap<KeyFrame>& keyFrames() const { return keyFrameArena; }
+  /// All map points (iterate in slot order with `SlotMap::forEach`).
   [[nodiscard]] const SlotMap<MapPoint>& mapPoints() const { return mapPointArena; }
+  /// The keyframe of `handle`, or nullptr if the ID is stale or invalid.
   [[nodiscard]] const KeyFrame* keyFrame(KeyFrameId handle) const { return keyFrameArena.get(handle); }
+  /// The map point of `handle`, or nullptr if the ID is stale or invalid.
   [[nodiscard]] const MapPoint* mapPoint(MapPointId handle) const { return mapPointArena.get(handle); }
 
   /// Goes up on every change of the map (for snapshot publishers: "did anything change?").
   [[nodiscard]] std::uint64_t revision() const { return mapRevision; }
 
-  /// Up to `count` neighbors of `handle` in the covisibility graph, strongest first. Empty for a stale ID.
+  /// Up to `count` neighbors of `handle` in the covisibility graph, strongest first (ties: older serial first). Empty
+  /// for a stale ID.
   [[nodiscard]] std::vector<KeyFrameId> bestCovisibleKeyFrames(KeyFrameId handle, std::size_t count) const;
 
   /// Debug check of the map invariants: observations agree on both sides, every ID in the map is live, every point has
@@ -47,7 +58,7 @@ class Map final {
   /// (empty = consistent). Cost: linear in the number of observations and edges.
   [[nodiscard]] std::vector<std::string> invariantViolations() const;
 
-  // ---- Write ----
+  // ---- Write (exclusive lock) ----
 
   /// Stores a keyframe: assigns its serial, sets one invalid point ID per keypoint and clears its covisibility.
   KeyFrameId addKeyFrame(KeyFrame keyFrame);
@@ -55,11 +66,17 @@ class Map final {
   /// Creates a point at `positionW` with its first observation (keypoint `keypoint` of `keyFrame`, which becomes the
   /// reference keyframe) and computes its descriptor, normal and distance range. Returns an invalid ID (and changes
   /// nothing) if the keyframe is stale, the keypoint does not exist, or the keypoint already observes a point.
+  /// @param positionW Point position, world frame.
+  /// @param keyFrame Creating keyframe (becomes `MapPoint::referenceKeyFrame`).
+  /// @param keypoint Index into `KeyFrame::keypoints`.
   MapPointId addMapPoint(const Eigen::Vector3d& positionW, KeyFrameId keyFrame, std::uint32_t keypoint);
 
   /// Links point and keypoint on both sides. Returns false (and changes nothing) if an ID is stale, the keypoint does
   /// not exist or already observes a point, or the keyframe already observes this point. The derived point data is not
   /// updated: call `updateMapPoint` after the last observation of a batch.
+  /// @param point Point to link.
+  /// @param keyFrame Observing keyframe.
+  /// @param keypoint Index into `KeyFrame::keypoints`.
   bool addObservation(MapPointId point, KeyFrameId keyFrame, std::uint32_t keypoint);
 
   /// Unlinks point and keyframe on both sides. A point left without observations is erased; otherwise its derived
@@ -76,12 +93,16 @@ class Map final {
 
   /// Recomputes the covisibility edges of `handle` from the points it observes (weight = shared points) and mirrors
   /// them in the neighbors (edges to `handle` that disappeared are removed there too). Returns false for a stale ID.
+  /// Only edges with at least `kMinCovisibilityWeight` shared points are kept, except the strongest one if none
+  /// reaches it. Call it after the keyframe's observations changed; other keyframes' edges toward it are not
+  /// recomputed from their side.
   bool updateCovisibility(KeyFrameId handle);
 
   /// Erases every keyframe and map point (all IDs become stale). The serial counter keeps counting.
   void clear();
 
  private:
+  /// Mutable lookup for the write functions (nullptr for a stale ID).
   KeyFrame* mutableKeyFrame(KeyFrameId handle) { return keyFrameArena.get(handle); }
   MapPoint* mutableMapPoint(MapPointId handle) { return mapPointArena.get(handle); }
   /// Sorts edges by weight (descending), then serial (ascending).
@@ -96,14 +117,21 @@ class Map final {
 /// The map behind one `std::shared_mutex` (docs/architecture.md, section 7). Readers get a const map under a shared
 /// lock, writers the map under an exclusive lock; the callable's result is returned by value, so no reference into the
 /// map can leave the lock.
+///
+/// Follow read -> compute -> apply: copy what is needed out under `read`, compute without a lock, then change the map
+/// in one `write`. Do not call `read` or `write` from inside the callable (the mutex is not recursive).
 class SharedMap final {
  public:
+  /// Calls `func(const Map&)` under a shared lock and returns its result.
+  /// @tparam F Callable taking `const Map&`; its result must not refer into the map (pointers, spans, references).
   template <class F>
   auto read(const F& func) const {
     const std::shared_lock lock(mutex);
     return func(std::as_const(map));
   }
 
+  /// Calls `func(Map&)` under an exclusive lock and returns its result.
+  /// @tparam F Callable taking `Map&`; its result must not refer into the map.
   template <class F>
   auto write(const F& func) {
     const std::unique_lock lock(mutex);

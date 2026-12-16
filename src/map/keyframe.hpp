@@ -1,3 +1,5 @@
+/// @file
+/// `KeyFrame`: the immutable-by-convention snapshot of a tracked frame that lives in the map, and its ID type.
 #pragma once
 
 #include "core/slot_map.hpp"
@@ -36,11 +38,11 @@ struct CovisibilityEdge final {
 /// `serial`, `points` and `covisibility` belong to the Map: change them only through `Map` functions, which keep both
 /// sides of the keyframe <-> map point relation in step.
 struct KeyFrame final {
-  std::uint64_t serial = 0;  ///< Creation order, set by `Map::addKeyFrame`. Never reused.
-  std::int64_t timestampNs = 0;
-  Sophus::SE3d tcw;  ///< World -> camera.
+  std::uint64_t serial = 0;      ///< Creation order, set by `Map::addKeyFrame`. Never reused.
+  std::int64_t timestampNs = 0;  ///< EuRoC timestamp [ns].
+  Sophus::SE3d tcw;              ///< Pose: world -> camera (`p_c = tcw * p_w`).
 
-  StereoCamera camera;
+  StereoCamera camera;              ///< Rectified intrinsics and bf (`Frame::camera`).
   double thDepth = 0.0;             ///< Close / far depth limit [m] (`Frame::thDepth`).
   std::vector<float> scaleFactors;  ///< scaleFactor^level of the extractor.
 
@@ -53,12 +55,14 @@ struct KeyFrame final {
   /// Keyframes that share map points with this one: weight descending, ties by serial ascending.
   std::vector<CovisibilityEdge> covisibility;
 
-  /// Camera center in the world frame.
+  /// Camera center in the world frame (translation of `tcw.inverse()`).
   [[nodiscard]] Eigen::Vector3d cameraCenter() const { return tcw.inverse().translation(); }
 };
 
 /// Keyframe data of `frame` at pose `tcw`: keypoints, a deep copy of the descriptors, stereo, camera. No map points and
 /// no covisibility yet; `Map::addKeyFrame` sizes `points` and sets the serial.
+/// @param frame Source frame; the keyframe does not alias its descriptor buffer.
+/// @param tcw Pose of the keyframe, world -> camera (the frame's own `tcw` is not used).
 [[nodiscard]] KeyFrame makeKeyFrame(const Frame& frame, const Sophus::SE3d& tcw);
 
 }  // namespace orb

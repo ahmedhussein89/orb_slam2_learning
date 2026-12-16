@@ -1,3 +1,7 @@
+/// @file
+/// Stereo tracking front end: pose estimation by projection, local map tracking, keyframe decision and the `Tracker`
+/// that drives them over a `SharedMap`. The free functions are split by map access: read side (copy data out), pure
+/// compute, and apply side (change the map), so the `Tracker` can follow read -> compute -> apply.
 #pragma once
 
 #include "features/projection_matching.hpp"
@@ -59,6 +63,8 @@ struct KeyFrameDecisionInput final {
 /// True if the frame should become a keyframe:
 /// (inliers < referenceRatio * referenceMatches  OR  (trackedClose < maxTrackedClose AND nonTrackedClose >
 /// minNonTrackedClose))  AND  inliers > minInliers. Pure function.
+/// @param input Counts of the tracked frame.
+/// @param params Thresholds.
 [[nodiscard]] bool needNewKeyFrame(const KeyFrameDecisionInput& input, const KeyFrameDecisionParams& params = {});
 
 /// Settings of the tracker. Defaults follow the original ORB-SLAM2 where it has a counterpart.
@@ -68,7 +74,7 @@ struct TrackerParams final {
   float searchRadius = detail::kSearchRadius;
   /// If the first search finds fewer than `minMatches` matches, it is repeated with `searchRadius * widenFactor`.
   int minMatches = detail::kMinMatches;
-  float widenFactor = detail::kWidenFactor;
+  float widenFactor = detail::kWidenFactor;  ///< Radius multiplier of the repeated search.
   /// Fallback when the motion model fails (no velocity yet, or too few matches): search around the last pose with
   /// `searchRadius * fallbackFactor`. Stands in for the original's bag-of-words reference frame tracking (Phase 5/8).
   float fallbackFactor = detail::kFallbackFactor;
@@ -87,14 +93,14 @@ struct TrackerParams final {
   /// Local map: at most this many keyframes; each keyframe that shares points with the frame adds its strongest
   /// covisible neighbor among its best `covisibleNeighbors`.
   int maxLocalKeyFrames = detail::kMaxLocalKeyFrames;
-  int covisibleNeighbors = detail::kCovisibleNeighbors;
+  int covisibleNeighbors = detail::kCovisibleNeighbors;  ///< How many best covisible neighbors are considered.
   /// Local map search radius [px, level 0] (original: th = 1 times 4, the radius for points not seen head-on).
   float localMapRadius = detail::kLocalMapRadius;
   float localMapNnRatio = detail::kLocalMapNnRatio;  ///< Ratio test of the local map search (original: 0.8).
   int minLocalMapInliers =
       detail::kMinLocalMapInliers;  ///< Frame tracked if at least this many map points are inliers after the local map.
 
-  KeyFrameDecisionParams keyFrame{};
+  KeyFrameDecisionParams keyFrame{};  ///< Keyframe decision thresholds.
 
   /// Projection matcher settings: the original's last-frame search (`ORBmatcher(0.9, true)`: orientation check on,
   /// no ratio test). `matcher.radius` is overwritten by the search radii above.
@@ -103,17 +109,17 @@ struct TrackerParams final {
   optim::PoseOptimizerParams optimizer{};
 };
 
-/// State machine of the tracker: NotInitialized -> Ok <-> Lost (-> NotInitialized after `maxLostFrames`).
+/// State machine of the tracker: notInitialized -> ok <-> lost (-> notInitialized after `maxLostFrames`).
 enum class TrackingState : std::uint8_t { notInitialized, ok, lost };
 
 /// Result of tracking one frame. `tcw` is the world -> camera pose of the frame; when the state is not `Ok` it is the
 /// last good pose (identity before the first one). `numMatches` / `numInliers` count the matches of the last pose
 /// optimization and the map point inliers among them (0 when the frame only initialized the map).
 struct TrackingResult final {
-  TrackingState state = TrackingState::notInitialized;
-  Sophus::SE3d tcw;
-  int numMatches = 0;
-  int numInliers = 0;
+  TrackingState state = TrackingState::notInitialized;  ///< State after this frame.
+  Sophus::SE3d tcw;                                     ///< World -> camera.
+  int numMatches = 0;                                   ///< Matches of the last pose optimization.
+  int numInliers = 0;                                   ///< Map point inliers among them.
   bool keyFrameInserted = false;  ///< The frame became a keyframe (also the first keyframe of an initialization).
 };
 
@@ -128,9 +134,11 @@ struct SearchPoints final {
   /// Optional (view angle check): unit direction from the point towards the cameras that saw it, the matcher's
   /// convention (`ProjectionCandidates::normals`); it is the negated `MapPoint::normal`.
   std::vector<Eigen::Vector3d> normals;
-  std::vector<MapPointId> ids;
+  std::vector<MapPointId> ids;  ///< Source map point per entry; invalid = temporary point.
 
+  /// Number of points.
   [[nodiscard]] std::size_t size() const { return positions.size(); }
+  /// True if there are no points.
   [[nodiscard]] bool empty() const { return positions.empty(); }
 };
 
@@ -146,26 +154,43 @@ struct TrackAttempt final {
 /// Pose estimation by projection: the points are projected with `initialTcw` and matched in a window of radius
 /// `radius` (repeated once with `widenFactor * radius` if there are fewer than `params.minMatches`), then the pose is
 /// refined by the motion-only optimizer. Pure function.
+/// @param points Points to search (world frame).
+/// @param frame Frame to match against (`frame.tcw` is not used).
+/// @param initialTcw Initial pose, world -> camera.
+/// @param radius Search radius [px, level 0], scaled per point by its pyramid level.
+/// @param params Matcher and optimizer settings.
 [[nodiscard]] TrackAttempt trackFromPose(const SearchPoints& points, const Frame& frame, const Sophus::SE3d& initialTcw,
                                          float radius, const TrackerParams& params = {});
 
 /// Tracking with the motion model: `predictedTcw` (from `predictPose`) is the initial pose, radius `searchRadius`.
+/// @see trackFromPose
 [[nodiscard]] TrackAttempt trackWithMotionModel(const SearchPoints& points, const Frame& frame,
                                                 const Sophus::SE3d& predictedTcw, const TrackerParams& params = {});
 
 /// Fallback tracking: the last pose is the initial pose and the search window is `fallbackFactor` times wider.
+/// @see trackFromPose
 [[nodiscard]] TrackAttempt trackWithLastPose(const SearchPoints& points, const Frame& frame,
                                              const Sophus::SE3d& lastTcw, const TrackerParams& params = {});
 
 /// Keypoints of `frame` that should get a new point from their stereo depth: not `taken` (one flag per keypoint),
 /// with a depth, nearest first (ties by index); all those closer than `frame.thDepth`, and far ones only until
 /// `minNewPoints` are selected. Pure function.
+/// @param frame Frame with stereo depth.
+/// @param taken One flag per keypoint: true = already has a point.
+/// @param minNewPoints Minimum number to select (fewer if the frame has fewer candidates).
+/// @return Keypoint indices, nearest first.
 [[nodiscard]] std::vector<std::uint32_t> selectNewPointKeypoints(const Frame& frame, const std::vector<bool>& taken,
                                                                  int minNewPoints);
 
 /// Points to search with the motion model: the map points seen in the last frame (`lastPoints`, one ID per keypoint;
 /// level and angle of the last frame's keypoint, the point's descriptor), then temporary points from the stereo depth
 /// of the last frame's other keypoints (`selectNewPointKeypoints`), placed with `lastTcw`.
+/// Read side: call it under `SharedMap::read`.
+/// @param map Map to read the map points from.
+/// @param lastFrame Last tracked frame.
+/// @param lastTcw Its pose, world -> camera.
+/// @param lastPoints Its map points, one ID per keypoint (invalid or stale = none).
+/// @param minNewPoints Passed to `selectNewPointKeypoints`.
 [[nodiscard]] SearchPoints lastFrameSearchPoints(const Map& map, const Frame& lastFrame, const Sophus::SE3d& lastTcw,
                                                  std::span<const MapPointId> lastPoints, int minNewPoints);
 
@@ -175,21 +200,23 @@ struct TrackAttempt final {
 /// point's range with a 20 % margin), with the predicted pyramid level and the normal.
 struct LocalMap final {
   std::vector<KeyFrameId> keyFrames;  ///< K1 (by serial), then K2.
-  KeyFrameId reference;
+  KeyFrameId reference;               ///< Reference keyframe (invalid if none was found).
   int referenceMatches = 0;  ///< Points of the reference keyframe with enough observations (for `needNewKeyFrame`).
-  SearchPoints points;
+  SearchPoints points;       ///< Not yet matched points to search; `normals` use the matcher's convention.
 };
 
-/// Builds the local map (read side). `framePoints` are the map points matched in the frame so far, one ID per keypoint;
-/// if none of them is in the map, `fallbackReference` alone is K1.
+/// Builds the local map (read side, call it under `SharedMap::read`). `framePoints` are the map points matched in the
+/// frame so far, one ID per keypoint; if none of them is in the map, `fallbackReference` alone is K1.
+/// @param tcw Pose of the frame, world -> camera.
+/// @param fallbackReference Keyframe used as K1 when no matched point is in the map.
 [[nodiscard]] LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& tcw,
                                      std::span<const MapPointId> framePoints, KeyFrameId fallbackReference,
                                      const TrackerParams& params = {});
 
 /// Result of the local map tracking.
 struct LocalMapResult final {
-  bool success = false;  ///< At least `minLocalMapInliers` map point inliers.
-  Sophus::SE3d tcw;
+  bool success = false;            ///< At least `minLocalMapInliers` map point inliers.
+  Sophus::SE3d tcw;                ///< Optimized pose, world -> camera.
   int numMatches = 0;              ///< Matches in the final optimization (map points + temporary points).
   int numInliers = 0;              ///< Map point inliers.
   std::vector<MapPointId> points;  ///< Per keypoint: the inlier map point; invalid = none (temporary points dropped).
@@ -198,16 +225,21 @@ struct LocalMapResult final {
 /// Local map tracking (compute side): matches `localPoints` around `attempt.tcw` (keypoints already matched to a map
 /// point stay; a match to a temporary point is replaced), then optimizes the pose with all matches (`attempt.inliers`
 /// index `attemptPoints`). Pure function.
+/// @param frame Frame being tracked.
+/// @param attempt Result of the previous pose estimation (its pose is the starting point).
+/// @param attemptPoints Points that `attempt.inliers` refer to.
+/// @param localPoints Points of the local map (`LocalMap::points`).
 [[nodiscard]] LocalMapResult trackLocalMap(const Frame& frame, const TrackAttempt& attempt,
                                            const SearchPoints& attemptPoints, const SearchPoints& localPoints,
                                            const TrackerParams& params = {});
 
-/// Map initialization (apply side): adds `frame` at `tcw` as a keyframe with one map point per keypoint with a
-/// stereo depth. Returns an invalid ID and changes nothing if there are fewer than `params.minInitPoints` such
-/// keypoints.
+/// Map initialization (apply side, call it under `SharedMap::write`): adds `frame` at `tcw` as a keyframe with one map
+/// point per keypoint with a stereo depth. Returns an invalid ID and changes nothing if there are fewer than
+/// `params.minInitPoints` such keypoints.
 KeyFrameId initializeMap(Map& map, const Frame& frame, const Sophus::SE3d& tcw, const TrackerParams& params = {});
 
-/// Keyframe insertion (apply side): adds `frame` at `tcw` as a keyframe, links it to the tracked map points
+/// Keyframe insertion (apply side, call it under `SharedMap::write`): adds `frame` at `tcw` as a keyframe, links it to
+/// the tracked map points
 /// (`points`, one ID per keypoint; stale IDs are skipped) and updates them, creates new map points from the stereo
 /// depth of the other keypoints (`selectNewPointKeypoints`), and updates the covisibility graph. Returns the new ID.
 KeyFrameId insertKeyFrame(Map& map, const Frame& frame, const Sophus::SE3d& tcw, std::span<const MapPointId> points,
@@ -227,9 +259,13 @@ class Tracker final {
   explicit Tracker(const TrackerParams& params = {}) : settings(params) {}
 
   /// Tracks one frame. The frames must come in time order. `frame.tcw` is ignored.
+  /// @return Pose and state after this frame (see `TrackingResult`).
+  /// @note Not thread safe: call from one thread. Other threads may use `map()`.
   TrackingResult track(const Frame& frame);
 
+  /// Current tracking state.
   [[nodiscard]] TrackingState state() const { return trackerState; }
+  /// The map the tracker builds. Read it with `SharedMap::read`; do not hold references past the lock.
   [[nodiscard]] const SharedMap& map() const { return sharedMap; }
 
  private:
