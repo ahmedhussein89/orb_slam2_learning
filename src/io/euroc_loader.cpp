@@ -153,20 +153,13 @@ std::expected<std::vector<StereoPairPaths>, IoError> load_euroc_pairs(const fs::
       ++i;
       ++j;
     } else if (l.timestamp_ns < r.timestamp_ns) {
-      return make_error(IoErrc::Unmatched,
-                        std::format("left (cam0) timestamp {} has no matching right (cam1) timestamp", l.timestamp_ns));
+      ++i;  // left frame without a right partner: skip
     } else {
-      return make_error(IoErrc::Unmatched,
-                        std::format("right (cam1) timestamp {} has no matching left (cam0) timestamp", r.timestamp_ns));
+      ++j;  // right frame without a left partner: skip
     }
   }
-  if (i < left->size()) {
-    return make_error(IoErrc::Unmatched, std::format("left (cam0) timestamp {} has no matching right (cam1) timestamp",
-                                                     (*left)[i].timestamp_ns));
-  }
-  if (j < right->size()) {
-    return make_error(IoErrc::Unmatched, std::format("right (cam1) timestamp {} has no matching left (cam0) timestamp",
-                                                     (*right)[j].timestamp_ns));
+  if (pairs.empty()) {
+    return make_error(IoErrc::Unmatched, "no cam0/cam1 timestamps match");
   }
   return pairs;
 }

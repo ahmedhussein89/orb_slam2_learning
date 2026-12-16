@@ -28,8 +28,9 @@ struct StereoImages final {
 ///
 /// - Lines that are empty or start with '#' (the header) are skipped.
 /// - Each other line must be `<timestamp_ns>,<filename>`.
-/// - Pairing is exact: every left timestamp needs the same right timestamp and vice versa (EuRoC cameras are hardware
-///   synchronized). Any unmatched timestamp is an error that names it.
+/// - Pairing is an inner join on exact timestamps (EuRoC cameras are hardware synchronized). Frames present in only
+///   one camera are skipped (some sequences, e.g. V2_03, have such frames). Unmatched is returned only if no pair
+///   results at all.
 /// - The result is sorted by timestamp (ascending). Duplicate timestamps within one camera are an error.
 /// - Image files are not opened here; a missing image shows up when it is loaded.
 [[nodiscard]] std::expected<std::vector<StereoPairPaths>, IoError> load_euroc_pairs(

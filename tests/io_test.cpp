@@ -110,18 +110,19 @@ TEST_F(IoTest, SortsByTimestamp) {
   EXPECT_EQ((*pairs)[2].timestamp_ns, kT2);
 }
 
-TEST_F(IoTest, UnmatchedLeftTimestampIsError) {
+TEST_F(IoTest, UnmatchedLeftTimestampIsSkipped) {
   auto pairs = orb::load_euroc_pairs(make_sequence(csv({kT0, kT1, kT2}), csv({kT0, kT2})));
-  ASSERT_FALSE(pairs.has_value());
-  EXPECT_EQ(pairs.error().code, orb::IoErrc::Unmatched);
-  EXPECT_NE(pairs.error().message.find(std::to_string(kT1)), std::string::npos) << pairs.error().message;
+  ASSERT_TRUE(pairs.has_value()) << pairs.error().message;
+  ASSERT_EQ(pairs->size(), 2U);
+  EXPECT_EQ((*pairs)[0].timestamp_ns, kT0);
+  EXPECT_EQ((*pairs)[1].timestamp_ns, kT2);
 }
 
-TEST_F(IoTest, UnmatchedTrailingRightTimestampIsError) {
+TEST_F(IoTest, UnmatchedTrailingRightTimestampIsSkipped) {
   auto pairs = orb::load_euroc_pairs(make_sequence(csv({kT0}), csv({kT0, kT1})));
-  ASSERT_FALSE(pairs.has_value());
-  EXPECT_EQ(pairs.error().code, orb::IoErrc::Unmatched);
-  EXPECT_NE(pairs.error().message.find(std::to_string(kT1)), std::string::npos) << pairs.error().message;
+  ASSERT_TRUE(pairs.has_value()) << pairs.error().message;
+  ASSERT_EQ(pairs->size(), 1U);
+  EXPECT_EQ((*pairs)[0].timestamp_ns, kT0);
 }
 
 TEST_F(IoTest, MalformedLineIsErrorWithLocation) {
@@ -221,20 +222,25 @@ TEST_F(IoTest, UndecodableImageIsError) {
   EXPECT_EQ(image.error().code, orb::IoErrc::ImageRead);
 }
 
-TEST_F(IoTest, UnmatchedRightTimestampInTheMiddleIsError) {
+TEST_F(IoTest, UnmatchedRightTimestampInTheMiddleIsSkipped) {
   auto pairs = orb::load_euroc_pairs(make_sequence(csv({kT0, kT2}), csv({kT0, kT1, kT2})));
-  ASSERT_FALSE(pairs.has_value());
-  EXPECT_EQ(pairs.error().code, orb::IoErrc::Unmatched);
-  EXPECT_NE(pairs.error().message.find("right"), std::string::npos) << pairs.error().message;
-  EXPECT_NE(pairs.error().message.find(std::to_string(kT1)), std::string::npos) << pairs.error().message;
+  ASSERT_TRUE(pairs.has_value()) << pairs.error().message;
+  ASSERT_EQ(pairs->size(), 2U);
+  EXPECT_EQ((*pairs)[0].timestamp_ns, kT0);
+  EXPECT_EQ((*pairs)[1].timestamp_ns, kT2);
 }
 
-TEST_F(IoTest, UnmatchedTrailingLeftTimestampIsError) {
+TEST_F(IoTest, UnmatchedTrailingLeftTimestampIsSkipped) {
   auto pairs = orb::load_euroc_pairs(make_sequence(csv({kT0, kT1}), csv({kT0})));
+  ASSERT_TRUE(pairs.has_value()) << pairs.error().message;
+  ASSERT_EQ(pairs->size(), 1U);
+  EXPECT_EQ((*pairs)[0].timestamp_ns, kT0);
+}
+
+TEST_F(IoTest, NoOverlappingTimestampsIsUnmatched) {
+  auto pairs = orb::load_euroc_pairs(make_sequence(csv({kT0}), csv({kT1})));
   ASSERT_FALSE(pairs.has_value());
   EXPECT_EQ(pairs.error().code, orb::IoErrc::Unmatched);
-  EXPECT_NE(pairs.error().message.find("left"), std::string::npos) << pairs.error().message;
-  EXPECT_NE(pairs.error().message.find(std::to_string(kT1)), std::string::npos) << pairs.error().message;
 }
 
 TEST_F(IoTest, EmptyRightCsvWithImagesOnTheLeftIsUnmatched) {
