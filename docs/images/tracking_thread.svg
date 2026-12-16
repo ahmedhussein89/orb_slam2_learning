@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1200" width="900" height="1200" role="img" aria-labelledby="tt td">
+  <title id="tt">Tracking thread of ORB-SLAM2 (stereo)</title>
+  <desc id="td">Top-to-bottom flowchart of the stereo Tracking thread: ORB feature extraction on both images, stereo matching to depth, a decision between motion-model initialization and relocalization, motion-only pose optimization, local map tracking, and a new keyframe decision that hands keyframes to the Local Mapping thread. Dashed arrows show reads and writes of the Map.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#334155"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="900" height="1200" fill="#ffffff"/>
+
+  <text x="20" y="26" font-family="Helvetica, Arial, sans-serif" font-size="18" font-weight="bold" fill="#0f172a">Tracking thread (stereo ORB-SLAM2)</text>
+
+  <!-- Edges: main flow -->
+  <g fill="none" stroke="#334155" stroke-width="1.5">
+    <path d="M330,94 V122" marker-end="url(#arrow)"/>
+    <path d="M330,172 V200" marker-end="url(#arrow)"/>
+    <path d="M330,260 V295" marker-end="url(#arrow)"/>
+    <path d="M130,355 V430" marker-end="url(#arrow)"/>
+    <path d="M530,355 V430" marker-end="url(#arrow)"/>
+    <path d="M130,550 V575 H330 V600" marker-end="url(#arrow)"/>
+    <path d="M530,550 V575 H330"/>
+    <path d="M330,660 V690" marker-end="url(#arrow)"/>
+    <path d="M330,840 V880" marker-end="url(#arrow)"/>
+    <path d="M330,1040 V1070" marker-end="url(#arrow)"/>
+    <path d="M330,1126 V1150" marker-end="url(#arrow)"/>
+    <path d="M530,1098 H640" marker-end="url(#arrow)"/>
+    <path d="M70,960 H40 V1170 H130" marker-end="url(#arrow)"/>
+  </g>
+
+  <!-- Edges: map read/write (dashed, both ends) -->
+  <g fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="6,4">
+    <path d="M530,355 H690" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+    <path d="M530,795 H690" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+    <path d="M590,960 H690" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  </g>
+
+  <g font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#1e293b" text-anchor="middle">
+
+    <!-- 1. Input -->
+    <rect x="130" y="44" width="400" height="50" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="330" y="74">Input: rectified stereo pair (left, right)</text>
+
+    <!-- 2. ORB extraction -->
+    <rect x="130" y="122" width="400" height="50" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="330" y="152">ORB feature extraction (left and right images)</text>
+
+    <!-- 3. Stereo matching -->
+    <rect x="130" y="200" width="400" height="60" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="330" y="226">Stereo matching -&gt; disparity -&gt; depth</text>
+    <text x="330" y="244">(uRight and depth per keypoint)</text>
+
+    <!-- 4. Decision: tracking OK in last frame? -->
+    <polygon points="330,295 530,355 330,415 130,355" fill="#fef9c3" stroke="#ca8a04" stroke-width="1.5"/>
+    <text x="330" y="351">Tracking OK in</text>
+    <text x="330" y="369">last frame?</text>
+
+    <text x="138" y="400" text-anchor="start">yes</text>
+    <text x="538" y="400" text-anchor="start">no</text>
+
+    <!-- 4a. yes branch -->
+    <rect x="10" y="430" width="240" height="120" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="130" y="459">Initial pose estimation:</text>
+    <text x="130" y="477">motion model (constant</text>
+    <text x="130" y="495">velocity), project</text>
+    <text x="130" y="513">last-frame map points,</text>
+    <text x="130" y="531">then match</text>
+
+    <!-- 4b. no branch -->
+    <rect x="410" y="430" width="240" height="120" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="530" y="468">Relocalization:</text>
+    <text x="530" y="486">bag-of-words keyframe</text>
+    <text x="530" y="504">candidates (DBoW2-style),</text>
+    <text x="530" y="522">PnP RANSAC</text>
+
+    <!-- 5. Motion-only pose optimization -->
+    <rect x="130" y="600" width="400" height="60" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="330" y="626">Pose optimization</text>
+    <text x="330" y="644">(motion-only bundle adjustment)</text>
+
+    <!-- 6. Track local map -->
+    <rect x="130" y="690" width="400" height="150" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="330" y="716" font-weight="bold">Track local map</text>
+    <text x="330" y="734">Local map = K1 (keyframes sharing</text>
+    <text x="330" y="752">map points with current frame)</text>
+    <text x="330" y="770">+ K2 (covisibility neighbours of K1)</text>
+    <text x="330" y="788">+ reference keyframe</text>
+    <text x="330" y="806">Project local map points, match,</text>
+    <text x="330" y="824">re-optimize pose</text>
+
+    <!-- 7. Decision: new keyframe needed? -->
+    <polygon points="330,880 590,960 330,1040 70,960" fill="#fef9c3" stroke="#ca8a04" stroke-width="1.5"/>
+    <text x="330" y="938" font-weight="bold">New keyframe needed?</text>
+    <text x="330" y="956">Stereo rule: fewer than 100 tracked</text>
+    <text x="330" y="974">close points AND more than 70 new</text>
+    <text x="330" y="992">close points could be created</text>
+
+    <text x="338" y="1058" text-anchor="start">yes</text>
+    <text x="55" y="954">no</text>
+
+    <!-- 7a. yes: insert keyframe and create map points -->
+    <rect x="130" y="1070" width="400" height="56" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="330" y="1094">Insert keyframe + create new map points</text>
+    <text x="330" y="1112">from stereo depth</text>
+
+    <!-- 8. Output -->
+    <rect x="130" y="1150" width="400" height="40" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="330" y="1175">8. Output: camera pose (Tcw)</text>
+
+    <!-- Local Mapping thread (side box) -->
+    <rect x="640" y="1070" width="240" height="56" rx="10" fill="#e5e7eb" stroke="#6b7280" stroke-width="1.5"/>
+    <text x="760" y="1094">Local Mapping thread</text>
+    <text x="760" y="1112">(keyframe queue)</text>
+
+    <!-- Map boxes (read/write from steps 4, 6, 7) -->
+    <rect x="690" y="320" width="200" height="70" rx="10" fill="#e5e7eb" stroke="#6b7280" stroke-width="1.5"/>
+    <text x="790" y="342">Map (keyframes,</text>
+    <text x="790" y="360">map points,</text>
+    <text x="790" y="378">covisibility graph)</text>
+
+    <rect x="690" y="760" width="200" height="70" rx="10" fill="#e5e7eb" stroke="#6b7280" stroke-width="1.5"/>
+    <text x="790" y="782">Map (keyframes,</text>
+    <text x="790" y="800">map points,</text>
+    <text x="790" y="818">covisibility graph)</text>
+
+    <rect x="690" y="925" width="200" height="70" rx="10" fill="#e5e7eb" stroke="#6b7280" stroke-width="1.5"/>
+    <text x="790" y="947">Map (keyframes,</text>
+    <text x="790" y="965">map points,</text>
+    <text x="790" y="983">covisibility graph)</text>
+
+    <text x="690" y="1022" text-anchor="start" font-size="12" fill="#475569">Dashed: read/write of the Map</text>
+  </g>
+</svg>
