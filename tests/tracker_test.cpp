@@ -1,9 +1,9 @@
 #include "tracking/tracker.hpp"
 
 #include "features/orb_extractor.hpp"
+#include "map/map.hpp"
 #include "test_images.hpp"
 #include "tracking/motion_model.hpp"
-#include "tracking/vo_map.hpp"
 
 #include <gtest/gtest.h>
 #include <opencv2/core.hpp>
@@ -15,6 +15,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -23,12 +25,6 @@ constexpr int kWidth = 752;
 constexpr int kHeight = 480;
 
 orb::StereoCamera euroc() { return {.fx = 435.2047, .fy = 435.2047, .cx = 367.4517, .cy = 252.2009, .bf = 47.9064}; }
-
-std::array<std::uint8_t, orb::kDescriptorBytes> descriptorFilledWith(std::uint8_t value) {
-  std::array<std::uint8_t, orb::kDescriptorBytes> d{};
-  d.fill(value);
-  return d;
-}
 
 /// A frame built by hand: keypoint i at (x, 100) with the given depth (negative = no stereo match).
 orb::Frame handMadeFrame(const std::vector<float>& depths) {
@@ -50,6 +46,13 @@ orb::Frame handMadeFrame(const std::vector<float>& depths) {
       frame.keypoints,
       {.minX = 0.0F, .maxX = static_cast<float>(kWidth), .minY = 0.0F, .maxY = static_cast<float>(kHeight)});
   return frame;
+}
+
+/// The keyframe of a live ID; throws (a test failure) for a stale one, so the tests never dereference null.
+const orb::KeyFrame& keyFrameOf(const orb::Map& map, orb::KeyFrameId id) {
+  const orb::KeyFrame* keyFrame = map.keyFrame(id);
+  if (keyFrame == nullptr) throw std::runtime_error("stale keyframe ID");
+  return *keyFrame;
 }
 
 }  // namespace
@@ -87,63 +90,68 @@ TEST(MotionModel, ZeroVelocityPredictsTheSamePose) {
   EXPECT_LT((orb::predictPose(velocity, t).inverse() * t).log().norm(), 1e-12);
 }
 
-// ---- VO map ------------------------------------------------------------------------------------------------------
+// ---- Keyframe decision ------------------------------------------------------------------------------------------
 
-TEST(VoMap, AddRefreshAndRemoveKeepTheArraysInStep) {
-  orb::VoMap map;
-  for (int i = 0; i < 5; ++i) {
-    const auto d = descriptorFilledWith(static_cast<std::uint8_t>(i));
-    orb::addPoint(map, Eigen::Vector3d(i, 0.0, 1.0), d.data(), i, static_cast<float>(10 * i),
-                  static_cast<std::uint64_t>(i));
-  }
-  ASSERT_EQ(map.size(), 5U);
-  ASSERT_EQ(map.descriptors.size(), 5U * orb::kDescriptorBytes);
-
-  const auto fresh = descriptorFilledWith(99);
-  orb::refreshPoint(map, 1, fresh.data(), 7, 77.0F, 10);
-  EXPECT_EQ(map.descriptors[orb::kDescriptorBytes], 99);
-  EXPECT_EQ(map.levels[1], 7);
-  EXPECT_EQ(map.lastObservedFrame[1], 10U);
-
-  // Points observed before frame 3 go: points 0 and 2 (point 1 was refreshed to frame 10).
-  EXPECT_EQ(orb::removeUnobservedBefore(map, 3), 2U);
-  ASSERT_EQ(map.size(), 3U);
-  EXPECT_EQ(map.positions[0].x(), 1.0);  // old point 1, order kept
-  EXPECT_EQ(map.positions[1].x(), 3.0);
-  EXPECT_EQ(map.positions[2].x(), 4.0);
-  EXPECT_EQ(map.descriptors.size(), 3U * orb::kDescriptorBytes);
-  EXPECT_EQ(map.descriptors[0], 99);
-  EXPECT_EQ(map.descriptors[orb::kDescriptorBytes], 3);
-  EXPECT_EQ(map.descriptors[2U * orb::kDescriptorBytes], 4);
-  EXPECT_EQ(map.levels[1], 3);
-  EXPECT_EQ(map.angles[2], 40.0F);
+TEST(KeyFrameDecision, FewTrackedAndManyNewClosePointsAskForAKeyFrame) {
+  // 99 tracked close points (< 100) and 71 that could be created (> 70): yes. One more tracked or one less new: no.
+  EXPECT_TRUE(orb::needNewKeyFrame({.trackedClose = 99, .nonTrackedClose = 71, .inliers = 200, .referenceMatches = 0}));
+  EXPECT_FALSE(orb::needNewKeyFrame({.trackedClose = 100, .nonTrackedClose = 71, .inliers = 200}));
+  EXPECT_FALSE(orb::needNewKeyFrame({.trackedClose = 99, .nonTrackedClose = 70, .inliers = 200}));
 }
 
-TEST(Tracking, InitializationCreatesOnePointPerStereoKeypointInTheWorldFrame) {
+TEST(KeyFrameDecision, FewInliersComparedToTheReferenceKeyFrameAskForAKeyFrame) {
+  // 74 inliers < 0.75 * 100 reference points: yes; 75: no (and the close-point rule does not fire).
+  EXPECT_TRUE(
+      orb::needNewKeyFrame({.trackedClose = 500, .nonTrackedClose = 0, .inliers = 74, .referenceMatches = 100}));
+  EXPECT_FALSE(
+      orb::needNewKeyFrame({.trackedClose = 500, .nonTrackedClose = 0, .inliers = 75, .referenceMatches = 100}));
+}
+
+TEST(KeyFrameDecision, NeverWithFifteenInliersOrFewer) {
+  EXPECT_FALSE(
+      orb::needNewKeyFrame({.trackedClose = 10, .nonTrackedClose = 300, .inliers = 15, .referenceMatches = 100}));
+  EXPECT_TRUE(
+      orb::needNewKeyFrame({.trackedClose = 10, .nonTrackedClose = 300, .inliers = 16, .referenceMatches = 100}));
+}
+
+// ---- Map initialization and new points ---------------------------------------------------------------------------
+
+TEST(Tracking, InitializationCreatesAKeyFrameWithOnePointPerStereoKeypointInTheWorldFrame) {
   const orb::Frame frame = handMadeFrame({2.0F, -1.0F, 4.0F, 5.0F, -1.0F, 3.0F});
   const Sophus::SE3d tcw(Sophus::SO3d::exp(Eigen::Vector3d(0.0, 0.1, 0.0)), Eigen::Vector3d(0.5, 0.0, 0.0));
 
-  orb::VoMap map;
+  orb::Map map;
   orb::TrackerParams params;
   params.minInitPoints = 4;
-  ASSERT_TRUE(orb::initializeFromStereoFrame(map, frame, tcw, 1, params));
-  ASSERT_EQ(map.size(), 4U);
-  // Each world point projects back to its keypoint and has the stereo depth in the camera frame.
-  const std::array<std::size_t, 4> keypoints = {0, 2, 3, 5};
-  for (std::size_t i = 0; i < 4; ++i) {
-    const Eigen::Vector3d pointCam = tcw * map.positions[i];
-    EXPECT_NEAR(pointCam.z(), frame.depth[keypoints[i]], 1e-5);
-    const Eigen::Vector2d uv = frame.camera.project(pointCam);
-    EXPECT_NEAR(uv.x(), frame.keypoints[keypoints[i]].pt.x, 1e-3);
-    EXPECT_NEAR(uv.y(), frame.keypoints[keypoints[i]].pt.y, 1e-3);
-    EXPECT_EQ(map.levels[i], frame.keypoints[keypoints[i]].octave);
-    EXPECT_EQ(map.lastObservedFrame[i], 1U);
-    EXPECT_EQ(map.descriptors[i * orb::kDescriptorBytes], static_cast<std::uint8_t>(keypoints[i]));
-  }
+  const orb::KeyFrameId keyFrameId = orb::initializeMap(map, frame, tcw, params);
+  ASSERT_TRUE(keyFrameId.valid());
+  ASSERT_EQ(map.keyFrames().size(), 1U);
+  ASSERT_EQ(map.mapPoints().size(), 4U);
+  EXPECT_TRUE(map.invariantViolations().empty());
 
+  const orb::KeyFrame& keyFrame = keyFrameOf(map, keyFrameId);
+  EXPECT_EQ((keyFrame.tcw.matrix() - tcw.matrix()).norm(), 0.0);
+  EXPECT_NE(keyFrame.descriptors.data, frame.descriptors.data);  // own copy
+  // Each world point projects back to its keypoint and has the stereo depth in the camera frame.
+  for (const std::size_t i : {0U, 2U, 3U, 5U}) {
+    const orb::MapPoint* point = map.mapPoint(keyFrame.points[i]);
+    ASSERT_NE(point, nullptr) << "keypoint " << i;
+    const Eigen::Vector3d pointCam = tcw * point->positionW;
+    EXPECT_NEAR(pointCam.z(), frame.depth[i], 1e-5);
+    const Eigen::Vector2d uv = frame.camera.project(pointCam);
+    EXPECT_NEAR(uv.x(), frame.keypoints[i].pt.x, 1e-3);
+    EXPECT_NEAR(uv.y(), frame.keypoints[i].pt.y, 1e-3);
+    EXPECT_EQ(point->descriptor[0], static_cast<std::uint8_t>(i));
+    EXPECT_EQ(point->referenceKeyFrame, keyFrameId);
+  }
+  EXPECT_FALSE(keyFrame.points[1].valid());
+  EXPECT_FALSE(keyFrame.points[4].valid());
+
+  orb::Map other;
   params.minInitPoints = 5;  // only 4 keypoints have depth
-  EXPECT_FALSE(orb::initializeFromStereoFrame(map, frame, tcw, 1, params));
-  EXPECT_TRUE(map.empty());
+  EXPECT_FALSE(orb::initializeMap(other, frame, tcw, params).valid());
+  EXPECT_TRUE(other.keyFrames().empty());
+  EXPECT_TRUE(other.mapPoints().empty());
 }
 
 TEST(Tracking, NewPointsAreTheNearestFreeKeypointsAndFarOnesOnlyFillUpToTheMinimum) {
@@ -152,20 +160,41 @@ TEST(Tracking, NewPointsAreTheNearestFreeKeypointsAndFarOnesOnlyFillUpToTheMinim
   std::vector<bool> taken(frame.keypoints.size(), false);
   taken[3] = true;
 
-  orb::VoMap map;
-  // minNewPoints = 2: the close points 2 (1 m), 6 (2.5 m), 0 (3 m) are all added even though that is more than 2; the
-  // far point 4 (6 m) would be the 4th, and the minimum is reached: stop.
-  EXPECT_EQ(orb::addNewPoints(map, frame, Sophus::SE3d(), taken, 7, 2), 3U);
-  ASSERT_EQ(map.size(), 3U);
-  EXPECT_NEAR(map.positions[0].z(), 1.0, 1e-6);
-  EXPECT_NEAR(map.positions[1].z(), 2.5, 1e-6);
-  EXPECT_NEAR(map.positions[2].z(), 3.0, 1e-6);
+  // minNewPoints = 2: the close points 2 (1 m), 6 (2.5 m), 0 (3 m) are all selected even though that is more than 2;
+  // the far point 4 (6 m) would be the 4th, and the minimum is reached: stop.
+  EXPECT_EQ(orb::selectNewPointKeypoints(frame, taken, 2), (std::vector<std::uint32_t>{2, 6, 0}));
+  // minNewPoints = 4: after the three close ones the far ones are added until 4 points exist.
+  EXPECT_EQ(orb::selectNewPointKeypoints(frame, taken, 4), (std::vector<std::uint32_t>{2, 6, 0, 4}));
+}
 
-  // minNewPoints = 4: after the three close ones the far ones 4 and 5 are added until 4 points exist, then the
-  // next far one stops.
-  orb::VoMap more;
-  EXPECT_EQ(orb::addNewPoints(more, frame, Sophus::SE3d(), taken, 7, 4), 4U);
-  EXPECT_NEAR(more.positions[3].z(), 6.0, 1e-6);
+TEST(Tracking, LastFrameSearchPointsAreTheMapPointsFirstThenTemporaryPoints) {
+  const orb::Frame frame = handMadeFrame({2.0F, -1.0F, 4.0F, 5.0F, -1.0F, 3.0F});
+  orb::Map map;
+  orb::TrackerParams params;
+  params.minInitPoints = 1;
+  const orb::KeyFrameId keyFrameId = orb::initializeMap(map, frame, Sophus::SE3d(), params);
+  ASSERT_TRUE(keyFrameId.valid());
+
+  // The last frame matched only the point of keypoint 3; keypoints 0, 2 and 5 become temporary points.
+  std::vector<orb::MapPointId> lastPoints(frame.keypoints.size());
+  lastPoints[3] = keyFrameOf(map, keyFrameId).points[3];
+  const orb::SearchPoints points = orb::lastFrameSearchPoints(map, frame, Sophus::SE3d(), lastPoints, 100);
+  ASSERT_EQ(points.size(), 4U);
+  EXPECT_EQ(points.ids[0], lastPoints[3]);
+  EXPECT_EQ(points.levels[0], frame.keypoints[3].octave);
+  for (std::size_t i = 1; i < 4; ++i) EXPECT_FALSE(points.ids[i].valid());
+  EXPECT_NEAR(points.positions[1].z(), 2.0, 1e-6);  // nearest first: keypoint 0 (2 m), 5 (3 m), 2 (4 m)
+  EXPECT_NEAR(points.positions[2].z(), 3.0, 1e-6);
+  EXPECT_NEAR(points.positions[3].z(), 4.0, 1e-6);
+  EXPECT_EQ(points.descriptors.size(), 4U * orb::kDescriptorBytes);
+  EXPECT_EQ(points.angles.size(), 4U);
+  EXPECT_TRUE(points.normals.empty());
+
+  // A stale ID (the point was erased) is skipped and its keypoint becomes a temporary point.
+  map.eraseMapPoint(lastPoints[3]);
+  const orb::SearchPoints afterErase = orb::lastFrameSearchPoints(map, frame, Sophus::SE3d(), lastPoints, 100);
+  EXPECT_EQ(afterErase.size(), 4U);
+  EXPECT_TRUE(std::ranges::none_of(afterErase.ids, [](orb::MapPointId id) { return id.valid(); }));
 }
 
 // ---- Tracker on a synthetic stereo sequence --------------------------------------------------------------------
@@ -207,6 +236,18 @@ class PlaneSequence {
 
 }  // namespace
 
+namespace {
+
+std::size_t mapPointCount(const orb::Tracker& tracker) {
+  return tracker.map().read([](const orb::Map& map) { return map.mapPoints().size(); });
+}
+
+std::size_t keyFrameCount(const orb::Tracker& tracker) {
+  return tracker.map().read([](const orb::Map& map) { return map.keyFrames().size(); });
+}
+
+}  // namespace
+
 TEST(Tracker, FirstFrameInitializesTheMapAtTheIdentity) {
   const PlaneSequence sequence;
   orb::Tracker tracker;
@@ -214,7 +255,9 @@ TEST(Tracker, FirstFrameInitializesTheMapAtTheIdentity) {
   const orb::TrackingResult result = tracker.track(sequence.frame(0));
   EXPECT_EQ(result.state, orb::TrackingState::ok);
   EXPECT_LT(result.tcw.log().norm(), 1e-12);
-  EXPECT_GT(tracker.map().size(), 100U);
+  EXPECT_TRUE(result.keyFrameInserted);
+  EXPECT_EQ(keyFrameCount(tracker), 1U);
+  EXPECT_GT(mapPointCount(tracker), 100U);
 }
 
 TEST(Tracker, FollowsALateralTranslationOverTwentyFrames) {
@@ -282,13 +325,15 @@ TEST(Tracker, ReinitializesAtTheLastGoodPoseAfterTooManyLostFrames) {
   EXPECT_EQ(tracker.track(sequence.blankFrame(5)).state, orb::TrackingState::lost);
   // Third blank frame: the map is dropped and there is nothing to initialize from.
   EXPECT_EQ(tracker.track(sequence.blankFrame(6)).state, orb::TrackingState::notInitialized);
-  EXPECT_TRUE(tracker.map().empty());
+  EXPECT_EQ(mapPointCount(tracker), 0U);
+  EXPECT_EQ(keyFrameCount(tracker), 0U);
 
   // The next textured frame initializes the map at the last good pose, so the trajectory continues from there.
   const orb::TrackingResult restarted = tracker.track(sequence.frame(20));
   EXPECT_EQ(restarted.state, orb::TrackingState::ok);
   EXPECT_EQ((restarted.tcw.matrix() - last.tcw.matrix()).norm(), 0.0);
-  EXPECT_GT(tracker.map().size(), 100U);
+  EXPECT_EQ(keyFrameCount(tracker), 1U);
+  EXPECT_GT(mapPointCount(tracker), 100U);
 }
 
 TEST(Tracker, BlankFirstFrameStaysNotInitialized) {
@@ -296,7 +341,7 @@ TEST(Tracker, BlankFirstFrameStaysNotInitialized) {
   orb::Tracker tracker;
   const orb::TrackingResult result = tracker.track(sequence.blankFrame(0));
   EXPECT_EQ(result.state, orb::TrackingState::notInitialized);
-  EXPECT_TRUE(tracker.map().empty());
+  EXPECT_EQ(mapPointCount(tracker), 0U);
 }
 
 TEST(Tracker, RecoversFromAWrongMotionPrediction) {
@@ -340,11 +385,102 @@ TEST(Tracker, FrameWithMismatchedStereoArraysIsRejectedWithoutReadingOutside) {
   orb::Tracker tracker;
   ASSERT_EQ(tracker.track(sequence.frame(0)).state, orb::TrackingState::ok);
 
+  const orb::SearchPoints points = tracker.map().read(
+      [&](const orb::Map& map) { return orb::lastFrameSearchPoints(map, sequence.frame(0), Sophus::SE3d(), {}, 100); });
+  ASSERT_FALSE(points.empty());
   orb::Frame broken = sequence.frame(1);
   ASSERT_GT(broken.keypoints.size(), 10U);
   broken.uRight.resize(broken.keypoints.size() / 2);
-  const orb::TrackAttempt attempt = orb::trackWithLastPose(tracker.map(), broken, Sophus::SE3d());
+  const orb::TrackAttempt attempt = orb::trackWithLastPose(points, broken, Sophus::SE3d());
   EXPECT_FALSE(attempt.success);
   EXPECT_EQ(attempt.numInliers, 0);
   EXPECT_EQ(attempt.tcw.matrix(), Sophus::SE3d().matrix());
+}
+
+TEST(Tracker, InsertsKeyFramesThatShareTrackedPointsAndKeepsTheMapConsistent) {
+  // The plane is close (3 m < thDepth), so with the default limits all its points stay "tracked close" and no keyframe
+  // is needed this early. Raise the tracked-close limit: every frame with more than 70 untracked close keypoints
+  // becomes a keyframe.
+  const PlaneSequence sequence;
+  orb::TrackerParams params;
+  params.keyFrame.maxTrackedClose = 1000000;
+  orb::Tracker tracker(params);
+  int inserted = 0;
+  for (int k = 0; k < 12; ++k) {
+    const orb::TrackingResult result = tracker.track(sequence.frame(k, 0.02));
+    ASSERT_EQ(result.state, orb::TrackingState::ok) << "frame " << k;
+    if (result.keyFrameInserted) ++inserted;
+    EXPECT_NEAR(result.tcw.inverse().translation().x(), 0.02 * k, 0.01) << "frame " << k;
+  }
+  EXPECT_GE(inserted, 3);
+  EXPECT_EQ(keyFrameCount(tracker), static_cast<std::size_t>(inserted));
+
+  tracker.map().read([](const orb::Map& map) {
+    const std::vector<std::string> violations = map.invariantViolations();
+    EXPECT_TRUE(violations.empty()) << (violations.empty() ? std::string{} : violations.front());
+    // Consecutive keyframes see the same plane: each has a strong covisibility edge, and points are seen by several.
+    map.keyFrames().forEach([&map](orb::KeyFrameId id, const orb::KeyFrame& keyFrame) {
+      ASSERT_FALSE(keyFrame.covisibility.empty()) << "keyframe " << keyFrame.serial;
+      EXPECT_GE(keyFrame.covisibility.front().weight, orb::Map::kMinCovisibilityWeight);
+      EXPECT_FALSE(map.bestCovisibleKeyFrames(id, 1).empty());
+    });
+    std::size_t multiView = 0;
+    map.mapPoints().forEach([&multiView](orb::MapPointId, const orb::MapPoint& point) {
+      if (point.observations.size() > 1) ++multiView;
+    });
+    EXPECT_GT(multiView, 100U);
+  });
+}
+
+TEST(Tracking, LocalMapIsTheObservingKeyFramePlusItsCovisibleNeighborAndTheirUnmatchedPoints) {
+  const PlaneSequence sequence;
+  orb::TrackerParams params;
+  params.keyFrame.maxTrackedClose = 1000000;  // a keyframe on most frames (see the test above)
+  orb::Tracker tracker(params);
+  for (int k = 0; k < 8; ++k) ASSERT_EQ(tracker.track(sequence.frame(k, 0.02)).state, orb::TrackingState::ok);
+  const orb::Frame frame = sequence.frame(8, 0.02);
+
+  tracker.map().read([&](const orb::Map& map) {
+    ASSERT_GE(map.keyFrames().size(), 2U);
+    // The newest keyframe and the points only it observes (created there): they vote for it alone.
+    orb::KeyFrameId newest;
+    std::uint64_t newestSerial = 0;
+    map.keyFrames().forEach([&](orb::KeyFrameId id, const orb::KeyFrame& keyFrame) {
+      if (keyFrame.serial > newestSerial) {
+        newestSerial = keyFrame.serial;
+        newest = id;
+      }
+    });
+    const orb::KeyFrame& keyFrame = keyFrameOf(map, newest);
+    std::vector<orb::MapPointId> framePoints(frame.keypoints.size());
+    std::size_t nMatched = 0;
+    for (std::size_t i = 0; i < keyFrame.points.size() && nMatched < 50; ++i) {
+      const orb::MapPoint* point = map.mapPoint(keyFrame.points[i]);
+      if (point == nullptr || point->observations.size() != 1) continue;
+      framePoints[nMatched++] = keyFrame.points[i];  // keypoint index of the frame does not matter here
+    }
+    ASSERT_EQ(nMatched, 50U);
+
+    const orb::LocalMap local = orb::buildLocalMap(map, frame, keyFrame.tcw, framePoints, orb::KeyFrameId{}, params);
+    EXPECT_EQ(local.reference, newest);
+    ASSERT_EQ(local.keyFrames.size(), 2U);  // K1 = the newest keyframe, K2 = its strongest neighbor
+    EXPECT_EQ(local.keyFrames[0], newest);
+    EXPECT_EQ(local.keyFrames[1], map.bestCovisibleKeyFrames(newest, 1).front());
+
+    const orb::SearchPoints& points = local.points;
+    ASSERT_GT(points.size(), 100U);
+    EXPECT_EQ(points.normals.size(), points.size());
+    EXPECT_EQ(points.levels.size(), points.size());
+    EXPECT_TRUE(points.angles.empty());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      EXPECT_NE(map.mapPoint(points.ids[i]), nullptr);
+      EXPECT_EQ(std::ranges::count(framePoints, points.ids[i]), 0);  // already matched points are left out
+      EXPECT_GE(points.levels[i], 0);
+      EXPECT_LT(points.levels[i], 8);
+    }
+    // Each point once.
+    std::vector<orb::MapPointId> ids = points.ids;
+    std::ranges::sort(ids);
+    EXPECT_EQ(std::ranges::adjacent_find(ids), ids.end());
+  });
 }

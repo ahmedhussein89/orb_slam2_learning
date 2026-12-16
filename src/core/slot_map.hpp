@@ -1,0 +1,155 @@
+// Generic slot map ("arena") with generational IDs (docs/architecture.md, section 4).
+//
+// One array of slots per object type. An ID is {index, generation}: `index` picks the slot, `generation` counts how
+// often that slot was freed. Erasing an object frees its slot and bumps the generation, so an old ID no longer matches
+// and its lookup fails cleanly (nullptr) instead of reaching a freed or reused object. A stale ID is the "bad" flag.
+#pragma once
+
+#include <compare>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <utility>
+#include <vector>
+
+namespace orb {
+
+/// Generational ID of an object of type `T` in a `SlotMap<T>`. `T` is only a tag (it may be incomplete): IDs of
+/// different object types are different types and do not convert into each other. A default-constructed ID is invalid
+/// and never matches a live object.
+template <class T>
+struct SlotId final {
+  static constexpr std::uint32_t kInvalidIndex = std::numeric_limits<std::uint32_t>::max();
+
+  std::uint32_t index = kInvalidIndex;
+  std::uint32_t generation = 0;
+
+  /// True if the ID was ever issued (it may still be stale: only the slot map can tell).
+  [[nodiscard]] constexpr bool valid() const { return index != kInvalidIndex; }
+
+  /// Ordering by (index, generation): only for sorting and deduplication. It is not creation order (slots are
+  /// reused); use the objects' creation serial for that.
+  constexpr auto operator<=>(const SlotId&) const = default;
+};
+
+/// Owns objects of type `T` in slots addressed by `SlotId<T>`. Deterministic: freed slots are reused last-in
+/// first-out, and iteration visits the live objects in slot index order. Not thread safe (the owner locks).
+template <class T>
+class SlotMap final {
+ public:
+  using Id = SlotId<T>;
+
+  /// Stores `value` and returns its ID. Reuses the most recently freed slot, if any.
+  Id insert(T value) {
+    if (!freeSlots.empty()) {
+      const std::uint32_t index = freeSlots.back();
+      freeSlots.pop_back();
+      Slot& slot = slots[index];
+      slot.value.emplace(std::move(value));
+      ++liveCount;
+      return {.index = index, .generation = slot.generation};
+    }
+    const auto index = static_cast<std::uint32_t>(slots.size());
+    slots.push_back({.value = std::move(value), .generation = 0});
+    ++liveCount;
+    return {.index = index, .generation = 0};
+  }
+
+  /// Destroys the object of `id` and bumps the generation of its slot. Returns false (and does nothing) for a stale or
+  /// invalid ID. A slot whose generation reaches `kRetired` is never reused (no ID can ever match it again).
+  bool erase(Id id) {
+    Slot* slot = liveSlot(id);
+    if (slot == nullptr) return false;
+    release(id.index);
+    return true;
+  }
+
+  /// The object of `id`, or nullptr if the ID is stale or invalid.
+  [[nodiscard]] T* get(Id id) {
+    Slot* slot = liveSlot(id);
+    if (slot == nullptr || !slot->value) return nullptr;
+    return &*slot->value;
+  }
+  [[nodiscard]] const T* get(Id id) const {
+    const Slot* slot = liveSlot(id);
+    if (slot == nullptr || !slot->value) return nullptr;
+    return &*slot->value;
+  }
+  [[nodiscard]] bool contains(Id id) const { return liveSlot(id) != nullptr; }
+
+  [[nodiscard]] std::size_t size() const { return liveCount; }
+  [[nodiscard]] bool empty() const { return liveCount == 0; }
+
+  /// Erases every object (all their IDs become stale; slots are kept so that no old ID can match again). The next
+  /// inserts reuse the slots from index 0 upwards.
+  void clear() {
+    freeSlots.clear();
+    for (std::size_t i = slots.size(); i-- > 0;) {  // descending, so that the LIFO free list hands out index 0 first
+      const auto index = static_cast<std::uint32_t>(i);
+      if (slots[i].value) {
+        release(index);  // pushes the index too
+      } else if (slots[i].generation != kRetired) {
+        freeSlots.push_back(index);
+      }
+    }
+  }
+
+  /// Calls `f(id, object)` for every live object in slot index order. The callable must not insert or erase.
+  template <class F>
+  void forEach(F f) {
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+      Slot& slot = slots[i];
+      if (slot.value) f(Id{.index = static_cast<std::uint32_t>(i), .generation = slot.generation}, *slot.value);
+    }
+  }
+  template <class F>
+  void forEach(F f) const {
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+      const Slot& slot = slots[i];
+      if (slot.value) f(Id{.index = static_cast<std::uint32_t>(i), .generation = slot.generation}, *slot.value);
+    }
+  }
+
+  /// IDs of the live objects in slot index order.
+  [[nodiscard]] std::vector<Id> ids() const {
+    std::vector<Id> out;
+    out.reserve(liveCount);
+    forEach([&out](Id id, const T&) { out.push_back(id); });
+    return out;
+  }
+
+ private:
+  /// Generation of a slot that is used up: it is never handed out again.
+  static constexpr std::uint32_t kRetired = std::numeric_limits<std::uint32_t>::max();
+
+  struct Slot {
+    std::optional<T> value;
+    std::uint32_t generation = 0;  ///< Always below `kRetired` while the slot holds an object.
+  };
+
+  /// Destroys the object in slot `index` (which must be live), bumps the generation and frees the slot.
+  void release(std::uint32_t index) {
+    Slot& slot = slots[index];
+    slot.value.reset();
+    --liveCount;
+    if (++slot.generation != kRetired) freeSlots.push_back(index);
+  }
+
+  [[nodiscard]] Slot* liveSlot(Id id) {
+    if (id.index >= slots.size()) return nullptr;
+    Slot& slot = slots[id.index];
+    return slot.value && slot.generation == id.generation ? &slot : nullptr;
+  }
+  [[nodiscard]] const Slot* liveSlot(Id id) const {
+    if (id.index >= slots.size()) return nullptr;
+    const Slot& slot = slots[id.index];
+    return slot.value && slot.generation == id.generation ? &slot : nullptr;
+  }
+
+  std::vector<Slot> slots;
+  std::vector<std::uint32_t> freeSlots;  ///< LIFO.
+  std::size_t liveCount = 0;
+};
+
+}  // namespace orb

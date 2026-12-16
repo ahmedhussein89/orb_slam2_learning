@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <map>
 #include <utility>
 
 namespace orb {
@@ -19,14 +20,18 @@ const std::uint8_t* descriptorRow(const Frame& frame, std::size_t keypoint) {
   return frame.descriptors.ptr<std::uint8_t>(static_cast<int>(keypoint));
 }
 
-/// Projection search of all map points in `frame` with the pose `tcw` and the given radius.
-std::vector<ProjectionMatch> searchMap(const VoMap& map, const Frame& frame, const Sophus::SE3d& tcw, float radius,
-                                       const TrackerParams& params) {
-  const ProjectionCandidates candidates{.pointsW = map.positions,
-                                        .descriptors = map.descriptors,
-                                        .levels = map.levels,
-                                        .angles = map.angles,
-                                        .normals = {}};
+void appendDescriptor(SearchPoints& points, const std::uint8_t* descriptor) {
+  points.descriptors.insert(points.descriptors.end(), descriptor, descriptor + kDescriptorBytes);
+}
+
+/// Projection search of all `points` in `frame` with the pose `tcw` and the given matcher settings.
+std::vector<ProjectionMatch> searchPoints(const SearchPoints& points, const Frame& frame, const Sophus::SE3d& tcw,
+                                          const ProjectionMatchParams& matcher) {
+  const ProjectionCandidates candidates{.pointsW = points.positions,
+                                        .descriptors = points.descriptors,
+                                        .levels = points.levels,
+                                        .angles = points.angles,
+                                        .normals = points.normals};
   const ProjectionTarget target{.keypoints = frame.keypoints,
                                 .descriptors = frame.descriptors,
                                 .grid = frame.grid,
@@ -34,57 +39,59 @@ std::vector<ProjectionMatch> searchMap(const VoMap& map, const Frame& frame, con
                                 .scaleFactors = frame.scaleFactors,
                                 .camera = frame.camera,
                                 .tcw = tcw};
+  return searchByProjection(candidates, target, matcher);
+}
+
+std::vector<ProjectionMatch> searchPoints(const SearchPoints& points, const Frame& frame, const Sophus::SE3d& tcw,
+                                          float radius, const TrackerParams& params) {
   ProjectionMatchParams matcher = params.matcher;
   matcher.radius = radius;
-  return searchByProjection(candidates, target, matcher);
+  return searchPoints(points, frame, tcw, matcher);
+}
+
+/// Pose observation of keypoint `keypoint` of `frame` matched to the world point `pointW`. A keypoint with a stereo
+/// match gives a 3 DOF observation (uL, v, uR), the others 2 DOF. A keypoint of a coarse pyramid level is less precise:
+/// its weight is 1 / scaleFactor^(2 level).
+optim::PoseObservation poseObservation(const Frame& frame, std::size_t keypoint, const Eigen::Vector3d& pointW) {
+  const cv::KeyPoint& kp = frame.keypoints[keypoint];
+  const auto scale = static_cast<double>(frame.scaleFactors[static_cast<std::size_t>(kp.octave)]);
+  return {.pointW = pointW,
+          .uv = {static_cast<double>(kp.pt.x), static_cast<double>(kp.pt.y)},
+          .uRight = static_cast<double>(frame.uRight[keypoint]),
+          .invSigma2 = 1.0 / (scale * scale)};
 }
 
 }  // namespace
 
-bool initializeFromStereoFrame(VoMap& map, const Frame& frame, const Sophus::SE3d& tcw, std::uint64_t frameSerial,
-                               const TrackerParams& params) {
-  map = VoMap{};
-  const Sophus::SE3d twc = tcw.inverse();
-  for (std::size_t i = 0; i < frame.keypoints.size(); ++i) {
-    const auto pointCam = unprojectKeypoint(frame, i);  // empty: no stereo depth
-    if (!pointCam) continue;
-    const cv::KeyPoint& kp = frame.keypoints[i];
-    addPoint(map, twc * *pointCam, descriptorRow(frame, i), kp.octave, kp.angle, frameSerial);
-  }
-  if (map.size() < static_cast<std::size_t>(params.minInitPoints)) {
-    map = VoMap{};
-    return false;
-  }
-  return true;
+bool needNewKeyFrame(const KeyFrameDecisionInput& input, const KeyFrameDecisionParams& params) {
+  const bool needClose =
+      input.trackedClose < params.maxTrackedClose && input.nonTrackedClose > params.minNonTrackedClose;
+  const bool weakTracking =
+      static_cast<double>(input.inliers) < params.referenceRatio * static_cast<double>(input.referenceMatches);
+  return (weakTracking || needClose) && input.inliers > params.minInliers;
 }
 
-TrackAttempt trackFromPose(const VoMap& map, const Frame& frame, const Sophus::SE3d& initialTcw, float radius,
+TrackAttempt trackFromPose(const SearchPoints& points, const Frame& frame, const Sophus::SE3d& initialTcw, float radius,
                            const TrackerParams& params) {
   TrackAttempt attempt;
   attempt.tcw = initialTcw;
-  if (map.empty() || frame.keypoints.empty()) return attempt;
+  if (points.empty() || frame.keypoints.empty()) return attempt;
   // A frame built by `buildFrame` has one stereo entry per keypoint; refuse a malformed one instead of reading outside.
   if (frame.uRight.size() != frame.keypoints.size()) return attempt;
 
   // 1. Match: the radius is widened once if the first search finds too little (e.g. the motion model was off).
-  std::vector<ProjectionMatch> matches = searchMap(map, frame, initialTcw, radius, params);
+  std::vector<ProjectionMatch> matches = searchPoints(points, frame, initialTcw, radius, params);
   if (matches.size() < static_cast<std::size_t>(params.minMatches)) {
-    matches = searchMap(map, frame, initialTcw, radius * params.widenFactor, params);
+    matches = searchPoints(points, frame, initialTcw, radius * params.widenFactor, params);
   }
   attempt.numMatches = static_cast<int>(matches.size());
   if (matches.size() < static_cast<std::size_t>(params.minMatches)) return attempt;
 
-  // 2. Refine the pose with the matches. A keypoint with a stereo match gives a 3 DOF observation (uL, v, uR), the
-  //    others 2 DOF. A keypoint of a coarse pyramid level is less precise: its weight is 1 / scaleFactor^(2 level).
+  // 2. Refine the pose with the matches.
   std::vector<optim::PoseObservation> observations;
   observations.reserve(matches.size());
   for (const ProjectionMatch& match : matches) {
-    const cv::KeyPoint& kp = frame.keypoints[match.keypoint];
-    const auto scale = static_cast<double>(frame.scaleFactors[static_cast<std::size_t>(kp.octave)]);
-    observations.push_back({.pointW = map.positions[match.candidate],
-                            .uv = {static_cast<double>(kp.pt.x), static_cast<double>(kp.pt.y)},
-                            .uRight = static_cast<double>(frame.uRight[match.keypoint]),
-                            .invSigma2 = 1.0 / (scale * scale)});
+    observations.push_back(poseObservation(frame, match.keypoint, points.positions[match.candidate]));
   }
   const optim::PoseResult result =
       optim::optimizePose(initialTcw, observations, toPinhole(frame.camera), params.optimizer);
@@ -99,18 +106,18 @@ TrackAttempt trackFromPose(const VoMap& map, const Frame& frame, const Sophus::S
   return attempt;
 }
 
-TrackAttempt trackWithMotionModel(const VoMap& map, const Frame& frame, const Sophus::SE3d& predictedTcw,
+TrackAttempt trackWithMotionModel(const SearchPoints& points, const Frame& frame, const Sophus::SE3d& predictedTcw,
                                   const TrackerParams& params) {
-  return trackFromPose(map, frame, predictedTcw, params.searchRadius, params);
+  return trackFromPose(points, frame, predictedTcw, params.searchRadius, params);
 }
 
-TrackAttempt trackWithLastPose(const VoMap& map, const Frame& frame, const Sophus::SE3d& lastTcw,
+TrackAttempt trackWithLastPose(const SearchPoints& points, const Frame& frame, const Sophus::SE3d& lastTcw,
                                const TrackerParams& params) {
-  return trackFromPose(map, frame, lastTcw, params.searchRadius * params.fallbackFactor, params);
+  return trackFromPose(points, frame, lastTcw, params.searchRadius * params.fallbackFactor, params);
 }
 
-std::size_t addNewPoints(VoMap& map, const Frame& frame, const Sophus::SE3d& tcw, const std::vector<bool>& taken,
-                         std::uint64_t frameSerial, int minNewPoints) {
+std::vector<std::uint32_t> selectNewPointKeypoints(const Frame& frame, const std::vector<bool>& taken,
+                                                   int minNewPoints) {
   assert(taken.size() == frame.keypoints.size());
 
   // Candidates: free keypoints with a stereo depth, nearest first (ties by keypoint index: deterministic).
@@ -122,17 +129,233 @@ std::size_t addNewPoints(VoMap& map, const Frame& frame, const Sophus::SE3d& tcw
     return frame.depth[a] != frame.depth[b] ? frame.depth[a] < frame.depth[b] : a < b;
   });
 
-  const Sophus::SE3d twc = tcw.inverse();
-  std::size_t added = 0;
+  std::vector<std::uint32_t> selected;
   for (const std::uint32_t i : order) {
-    if (static_cast<double>(frame.depth[i]) > frame.thDepth && std::cmp_greater_equal(added, minNewPoints)) break;
-    const auto pointCam = unprojectKeypoint(frame, i);
-    if (!pointCam) continue;  // cannot happen (depth > 0 was checked), but keeps the access checked
-    const cv::KeyPoint& kp = frame.keypoints[i];
-    addPoint(map, twc * *pointCam, descriptorRow(frame, i), kp.octave, kp.angle, frameSerial);
-    ++added;
+    if (static_cast<double>(frame.depth[i]) > frame.thDepth && std::cmp_greater_equal(selected.size(), minNewPoints)) {
+      break;
+    }
+    selected.push_back(i);
   }
-  return added;
+  return selected;
+}
+
+SearchPoints lastFrameSearchPoints(const Map& map, const Frame& lastFrame, const Sophus::SE3d& lastTcw,
+                                   std::span<const MapPointId> lastPoints, int minNewPoints) {
+  SearchPoints out;
+  const std::size_t n = lastFrame.keypoints.size();
+  std::vector<bool> taken(n, false);
+  for (std::size_t i = 0; i < n && i < lastPoints.size(); ++i) {
+    const MapPoint* point = map.mapPoint(lastPoints[i]);
+    if (point == nullptr) continue;  // no point, or it went stale
+    const cv::KeyPoint& kp = lastFrame.keypoints[i];
+    out.positions.push_back(point->positionW);
+    appendDescriptor(out, point->descriptor.data());
+    out.levels.push_back(kp.octave);
+    out.angles.push_back(kp.angle);
+    out.ids.push_back(lastPoints[i]);
+    taken[i] = true;
+  }
+  // Temporary points (the original's "visual odometry" points of the last frame): never stored in the map.
+  const Sophus::SE3d twc = lastTcw.inverse();
+  for (const std::uint32_t i : selectNewPointKeypoints(lastFrame, taken, minNewPoints)) {
+    const auto pointCam = unprojectKeypoint(lastFrame, i);
+    if (!pointCam) continue;  // cannot happen (depth > 0 was checked), but keeps the access checked
+    const cv::KeyPoint& kp = lastFrame.keypoints[i];
+    out.positions.push_back(twc * *pointCam);
+    appendDescriptor(out, descriptorRow(lastFrame, i));
+    out.levels.push_back(kp.octave);
+    out.angles.push_back(kp.angle);
+    out.ids.emplace_back();
+  }
+  return out;
+}
+
+LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& tcw,
+                       std::span<const MapPointId> framePoints, KeyFrameId fallbackReference,
+                       const TrackerParams& params) {
+  LocalMap local;
+
+  // K1: keyframes that observe a matched point, with the number of shared points.
+  std::map<KeyFrameId, int> votes;
+  for (const MapPointId id : framePoints) {
+    const MapPoint* point = map.mapPoint(id);
+    if (point == nullptr) continue;
+    for (const MapObservation& obs : point->observations) {
+      if (map.keyFrame(obs.keyFrame) != nullptr) ++votes[obs.keyFrame];
+    }
+  }
+  if (votes.empty() && map.keyFrame(fallbackReference) != nullptr) votes[fallbackReference] = 0;
+  if (votes.empty()) return local;
+
+  // K1 in creation order; the reference is the one with the most shared points (ties: the older one).
+  struct Voted {
+    std::uint64_t serial = 0;
+    KeyFrameId id;
+    int votes = 0;
+  };
+  std::vector<Voted> k1Voted;
+  for (const auto& [id, count] : votes) {
+    if (const KeyFrame* keyFrame = map.keyFrame(id); keyFrame != nullptr) {
+      k1Voted.push_back({.serial = keyFrame->serial, .id = id, .votes = count});
+    }
+  }
+  std::ranges::sort(k1Voted, {}, &Voted::serial);
+  int bestVotes = -1;
+  for (const Voted& voted : k1Voted) {
+    local.keyFrames.push_back(voted.id);
+    if (voted.votes > bestVotes) {
+      bestVotes = voted.votes;
+      local.reference = voted.id;
+    }
+  }
+
+  // K2: the strongest covisible neighbor of each K1 keyframe that is not in the local map yet.
+  const std::size_t k1 = local.keyFrames.size();
+  for (std::size_t i = 0; i < k1; ++i) {
+    if (std::cmp_greater_equal(local.keyFrames.size(), params.maxLocalKeyFrames)) break;
+    for (const KeyFrameId neighbor :
+         map.bestCovisibleKeyFrames(local.keyFrames[i], static_cast<std::size_t>(params.covisibleNeighbors))) {
+      if (std::ranges::find(local.keyFrames, neighbor) == local.keyFrames.end()) {
+        local.keyFrames.push_back(neighbor);
+        break;
+      }
+    }
+  }
+
+  // Reference matches: points of the reference keyframe seen by enough keyframes.
+  const std::size_t minObservations = map.keyFrames().size() <= 2 ? 2 : 3;
+  if (const KeyFrame* reference = map.keyFrame(local.reference); reference != nullptr) {
+    for (const MapPointId id : reference->points) {
+      const MapPoint* point = map.mapPoint(id);
+      if (point != nullptr && point->observations.size() >= minObservations) ++local.referenceMatches;
+    }
+  }
+
+  // Local points: those of the local keyframes, once each, in creation order, without the ones already matched.
+  std::vector<MapPointId> matched;
+  for (const MapPointId id : framePoints) {
+    if (id.valid()) matched.push_back(id);
+  }
+  std::ranges::sort(matched);
+  std::vector<std::pair<std::uint64_t, MapPointId>> candidates;
+  for (const KeyFrameId keyFrameId : local.keyFrames) {
+    const KeyFrame* keyFrame = map.keyFrame(keyFrameId);
+    if (keyFrame == nullptr) continue;
+    for (const MapPointId id : keyFrame->points) {
+      const MapPoint* point = map.mapPoint(id);
+      if (point == nullptr || std::ranges::binary_search(matched, id)) continue;
+      candidates.emplace_back(point->serial, id);
+    }
+  }
+  std::ranges::sort(candidates);
+  const auto duplicates = std::ranges::unique(candidates);
+  candidates.erase(duplicates.begin(), duplicates.end());
+
+  // Frustum check (the projection into the image and the viewing angle are checked by the search).
+  const Eigen::Vector3d center = tcw.inverse().translation();
+  for (const auto& [serial, id] : candidates) {
+    const MapPoint* found = map.mapPoint(id);
+    if (found == nullptr) continue;
+    const MapPoint& point = *found;
+    if ((tcw * point.positionW).z() <= 0.0) continue;
+    const double distance = (point.positionW - center).norm();
+    if (distance < 0.8 * point.minDistance || distance > 1.2 * point.maxDistance) continue;
+    local.points.positions.push_back(point.positionW);
+    appendDescriptor(local.points, point.descriptor.data());
+    local.points.levels.push_back(predictOctave(point.maxDistance, distance, frame.scaleFactors));
+    local.points.normals.emplace_back(-point.normal);  // the matcher wants point -> camera
+    local.points.ids.push_back(id);
+  }
+  return local;
+}
+
+LocalMapResult trackLocalMap(const Frame& frame, const TrackAttempt& attempt, const SearchPoints& attemptPoints,
+                             const SearchPoints& localPoints, const TrackerParams& params) {
+  LocalMapResult result;
+  result.tcw = attempt.tcw;
+  if (frame.uRight.size() != frame.keypoints.size()) return result;
+
+  // One association per keypoint: the attempt's inliers first.
+  struct Association {
+    bool matched = false;
+    Eigen::Vector3d pointW = Eigen::Vector3d::Zero();
+    MapPointId id;  ///< Invalid: a temporary point.
+  };
+  std::vector<Association> byKeypoint(frame.keypoints.size());
+  for (const ProjectionMatch& match : attempt.inliers) {
+    byKeypoint[match.keypoint] = {
+        .matched = true, .pointW = attemptPoints.positions[match.candidate], .id = attemptPoints.ids[match.candidate]};
+  }
+  if (!localPoints.empty()) {
+    ProjectionMatchParams matcher = params.matcher;
+    matcher.radius = params.localMapRadius;
+    matcher.nnRatio = params.localMapNnRatio;
+    matcher.checkOrientation = false;  // as the original's local map search
+    for (const ProjectionMatch& match : searchPoints(localPoints, frame, attempt.tcw, matcher)) {
+      Association& slot = byKeypoint[match.keypoint];
+      if (slot.matched && slot.id.valid()) continue;  // keypoint already has a map point
+      slot = {
+          .matched = true, .pointW = localPoints.positions[match.candidate], .id = localPoints.ids[match.candidate]};
+    }
+  }
+
+  std::vector<optim::PoseObservation> observations;
+  std::vector<std::uint32_t> keypoints;
+  for (std::size_t i = 0; i < byKeypoint.size(); ++i) {
+    if (!byKeypoint[i].matched) continue;
+    observations.push_back(poseObservation(frame, i, byKeypoint[i].pointW));
+    keypoints.push_back(static_cast<std::uint32_t>(i));
+  }
+  result.numMatches = static_cast<int>(observations.size());
+  const optim::PoseResult optimized =
+      optim::optimizePose(attempt.tcw, observations, toPinhole(frame.camera), params.optimizer);
+
+  result.tcw = optimized.tcw;
+  result.points.assign(frame.keypoints.size(), MapPointId{});
+  for (std::size_t k = 0; k < keypoints.size(); ++k) {
+    const MapPointId id = byKeypoint[keypoints[k]].id;
+    if (!optimized.isInlier[k] || !id.valid()) continue;
+    result.points[keypoints[k]] = id;
+    ++result.numInliers;
+  }
+  result.success = result.numInliers >= params.minLocalMapInliers;
+  return result;
+}
+
+KeyFrameId initializeMap(Map& map, const Frame& frame, const Sophus::SE3d& tcw, const TrackerParams& params) {
+  const auto withDepth = std::ranges::count_if(frame.depth, [](float d) { return d > 0.0F; });
+  if (withDepth < params.minInitPoints) return {};
+
+  const KeyFrameId keyFrame = map.addKeyFrame(makeKeyFrame(frame, tcw));
+  const Sophus::SE3d twc = tcw.inverse();
+  for (std::size_t i = 0; i < frame.keypoints.size(); ++i) {
+    const auto pointCam = unprojectKeypoint(frame, i);  // empty: no stereo depth
+    if (pointCam) map.addMapPoint(twc * *pointCam, keyFrame, static_cast<std::uint32_t>(i));
+  }
+  return keyFrame;
+}
+
+KeyFrameId insertKeyFrame(Map& map, const Frame& frame, const Sophus::SE3d& tcw, std::span<const MapPointId> points,
+                          const TrackerParams& params) {
+  const KeyFrameId keyFrame = map.addKeyFrame(makeKeyFrame(frame, tcw));
+
+  // Tracked points: the keyframe observes them (stale IDs fail and are skipped), then their derived data follows.
+  std::vector<bool> taken(frame.keypoints.size(), false);
+  for (std::size_t i = 0; i < taken.size() && i < points.size(); ++i) {
+    if (points[i].valid() && map.addObservation(points[i], keyFrame, static_cast<std::uint32_t>(i))) {
+      map.updateMapPoint(points[i]);
+      taken[i] = true;
+    }
+  }
+  // New points from the stereo depth of the other keypoints.
+  const Sophus::SE3d twc = tcw.inverse();
+  for (const std::uint32_t i : selectNewPointKeypoints(frame, taken, params.minNewPoints)) {
+    const auto pointCam = unprojectKeypoint(frame, i);
+    if (pointCam) map.addMapPoint(twc * *pointCam, keyFrame, i);
+  }
+  map.updateCovisibility(keyFrame);
+  assert(map.invariantViolations().empty());
+  return keyFrame;
 }
 
 TrackingResult Tracker::track(const Frame& frame) {
@@ -140,12 +363,18 @@ TrackingResult Tracker::track(const Frame& frame) {
   const TrackingResult result =
       trackerState == TrackingState::notInitialized ? initialize(frame) : trackExisting(frame);
 
-  const auto nStereo = std::ranges::count_if(frame.depth, [](float d) { return d > 0.0F; });
-  const Eigen::Vector3d position = result.tcw.inverse().translation();  // camera center in the world
-  spdlog::debug(
-      "frame {} t={} keypoints {} stereo {} | state {} matches {} inliers {} map {} | pos {:.4f} {:.4f} {:.4f}",
-      frameSerial, frame.timestampNs, frame.keypoints.size(), nStereo, static_cast<int>(result.state),
-      result.numMatches, result.numInliers, voMap.size(), position.x(), position.y(), position.z());
+  if (spdlog::should_log(spdlog::level::debug)) {
+    const auto nStereo = std::ranges::count_if(frame.depth, [](float d) { return d > 0.0F; });
+    const auto [nKeyFrames, nPoints] =
+        sharedMap.read([](const Map& map) { return std::pair{map.keyFrames().size(), map.mapPoints().size()}; });
+    const Eigen::Vector3d position = result.tcw.inverse().translation();  // camera center in the world
+    spdlog::debug(
+        "frame {} t={} keypoints {} stereo {} | state {} matches {} inliers {} kf {} | map {} kfs {} points | pos "
+        "{:.4f} {:.4f} {:.4f}",
+        frameSerial, frame.timestampNs, frame.keypoints.size(), nStereo, static_cast<int>(result.state),
+        result.numMatches, result.numInliers, result.keyFrameInserted, nKeyFrames, nPoints, position.x(), position.y(),
+        position.z());
+  }
   return result;
 }
 
@@ -153,10 +382,19 @@ TrackingResult Tracker::initialize(const Frame& frame) {
   // Starts at the last good pose: identity for the very first frame, the pose where we got lost after a reset.
   TrackingResult result;
   result.tcw = lastTcw;
-  if (initializeFromStereoFrame(voMap, frame, lastTcw, frameSerial, settings)) {
+  auto [keyFrame, points] = sharedMap.write([&](Map& map) {
+    const KeyFrameId id = initializeMap(map, frame, lastTcw, settings);
+    const KeyFrame* created = map.keyFrame(id);
+    return std::pair{id, created != nullptr ? created->points : std::vector<MapPointId>{}};
+  });
+  if (keyFrame.valid()) {
     trackerState = TrackingState::ok;
     hasVelocity = false;
     lostFrames = 0;
+    referenceKeyFrame = keyFrame;
+    lastFrame = frame;
+    lastFramePoints = std::move(points);
+    result.keyFrameInserted = true;
   }
   result.state = trackerState;
   return result;
@@ -165,24 +403,44 @@ TrackingResult Tracker::initialize(const Frame& frame) {
 TrackingResult Tracker::trackExisting(const Frame& frame) {
   const bool wasOk = trackerState == TrackingState::ok;
 
+  // Read: the last frame's points. Compute: motion model, else the wide search around the last pose.
+  const SearchPoints lastPoints = sharedMap.read([&](const Map& map) {
+    return lastFrameSearchPoints(map, lastFrame, lastTcw, lastFramePoints, settings.minNewPoints);
+  });
   TrackAttempt attempt;
   if (wasOk && hasVelocity) {
-    attempt = trackWithMotionModel(voMap, frame, predictPose(velocity, lastTcw), settings);
+    attempt = trackWithMotionModel(lastPoints, frame, predictPose(velocity, lastTcw), settings);
   }
   if (!attempt.success) {
-    attempt = trackWithLastPose(voMap, frame, lastTcw, settings);
+    attempt = trackWithLastPose(lastPoints, frame, lastTcw, settings);
   }
 
+  // Read: the local map around the pose found. Compute: match it and optimize again.
+  LocalMap localMap;
+  LocalMapResult local;
   if (attempt.success) {
+    std::vector<MapPointId> matched(frame.keypoints.size());
+    for (const ProjectionMatch& match : attempt.inliers) matched[match.keypoint] = lastPoints.ids[match.candidate];
+    localMap = sharedMap.read(
+        [&](const Map& map) { return buildLocalMap(map, frame, attempt.tcw, matched, referenceKeyFrame, settings); });
+    local = trackLocalMap(frame, attempt, lastPoints, localMap.points, settings);
+  }
+
+  if (local.success) {
     // The velocity is only meaningful between two consecutive tracked frames.
     hasVelocity = wasOk;
-    if (wasOk) velocity = computeVelocity(attempt.tcw, lastTcw);
-    lastTcw = attempt.tcw;
+    if (wasOk) velocity = computeVelocity(local.tcw, lastTcw);
+    lastTcw = local.tcw;
     trackerState = TrackingState::ok;
     lostFrames = 0;
-    applyAttempt(frame, attempt);
-    return {
-        .state = TrackingState::ok, .tcw = lastTcw, .numMatches = attempt.numMatches, .numInliers = attempt.numInliers};
+    const int numMatches = local.numMatches;
+    const int numInliers = local.numInliers;
+    const bool inserted = acceptFrame(frame, local.tcw, std::move(local.points), localMap, numInliers);
+    return {.state = TrackingState::ok,
+            .tcw = lastTcw,
+            .numMatches = numMatches,
+            .numInliers = numInliers,
+            .keyFrameInserted = inserted};
   }
 
   trackerState = TrackingState::lost;
@@ -190,26 +448,46 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
   ++lostFrames;
   if (lostFrames > settings.maxLostFrames) {
     spdlog::warn("frame {}: lost for {} frames, dropping the map", frameSerial, lostFrames);
-    voMap = VoMap{};
+    sharedMap.write([](Map& map) { map.clear(); });
+    referenceKeyFrame = {};
+    lastFramePoints.clear();
     trackerState = TrackingState::notInitialized;
     return initialize(frame);
   }
-  return {
-      .state = TrackingState::lost, .tcw = lastTcw, .numMatches = attempt.numMatches, .numInliers = attempt.numInliers};
+  const bool reachedLocalMap = attempt.success;
+  return {.state = TrackingState::lost,
+          .tcw = lastTcw,
+          .numMatches = reachedLocalMap ? local.numMatches : attempt.numMatches,
+          .numInliers = reachedLocalMap ? local.numInliers : attempt.numInliers};
 }
 
-void Tracker::applyAttempt(const Frame& frame, const TrackAttempt& attempt) {
-  // Matched points: the newest observation becomes the point's descriptor, level and angle.
-  std::vector<bool> taken(frame.keypoints.size(), false);
-  for (const ProjectionMatch& match : attempt.inliers) {
-    const cv::KeyPoint& kp = frame.keypoints[match.keypoint];
-    refreshPoint(voMap, match.candidate, descriptorRow(frame, match.keypoint), kp.octave, kp.angle, frameSerial);
-    taken[match.keypoint] = true;
+bool Tracker::acceptFrame(const Frame& frame, const Sophus::SE3d& tcw, std::vector<MapPointId> points,
+                          const LocalMap& localMap, int inliers) {
+  if (localMap.reference.valid()) referenceKeyFrame = localMap.reference;
+
+  KeyFrameDecisionInput input{.inliers = inliers, .referenceMatches = localMap.referenceMatches};
+  for (std::size_t i = 0; i < frame.keypoints.size(); ++i) {
+    const auto depth = static_cast<double>(frame.depth[i]);
+    if (depth <= 0.0 || depth >= frame.thDepth) continue;
+    if (points[i].valid()) {
+      ++input.trackedClose;
+    } else {
+      ++input.nonTrackedClose;
+    }
   }
-  addNewPoints(voMap, frame, attempt.tcw, taken, frameSerial, settings.minNewPoints);
-  if (frameSerial > settings.maxUnseenFrames) {
-    removeUnobservedBefore(voMap, frameSerial - settings.maxUnseenFrames);
+  const bool insert = needNewKeyFrame(input, settings.keyFrame);
+  if (insert) {
+    auto [keyFrame, keyFramePoints] = sharedMap.write([&](Map& map) {
+      const KeyFrameId id = insertKeyFrame(map, frame, tcw, points, settings);
+      const KeyFrame* created = map.keyFrame(id);
+      return std::pair{id, created != nullptr ? created->points : std::vector<MapPointId>{}};
+    });
+    referenceKeyFrame = keyFrame;
+    points = std::move(keyFramePoints);
   }
+  lastFrame = frame;
+  lastFramePoints = std::move(points);
+  return insert;
 }
 
 }  // namespace orb

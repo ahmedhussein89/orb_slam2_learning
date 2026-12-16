@@ -1,0 +1,64 @@
+#pragma once
+
+#include "core/slot_map.hpp"
+#include "core/stereo_camera.hpp"
+
+#include <opencv2/core.hpp>
+#include <sophus/se3.hpp>
+
+#include <Eigen/Core>
+#include <cstdint>
+#include <vector>
+
+namespace orb {
+
+struct Frame;
+struct KeyFrame;
+struct MapPoint;
+
+/// Generational IDs of the map objects (docs/architecture.md, section 4). Distinct types: a keyframe ID never converts
+/// to a map point ID. A default-constructed ID is invalid ("no object").
+using KeyFrameId = SlotId<KeyFrame>;
+using MapPointId = SlotId<MapPoint>;
+
+/// One covisibility edge: `keyFrame` shares `weight` map points with the keyframe that owns the edge. The edge is
+/// stored on both keyframes with the same weight. `serial` is a copy of the neighbor's creation serial (it never
+/// changes), kept for the deterministic tie-break when edges are sorted.
+struct CovisibilityEdge final {
+  KeyFrameId keyFrame;
+  std::uint64_t serial = 0;
+  int weight = 0;
+
+  bool operator==(const CovisibilityEdge&) const = default;
+};
+
+/// A frame selected to stay in the map. Plain data, owned by the `Map` and referenced by `KeyFrameId`. The fields
+/// `serial`, `points` and `covisibility` belong to the Map: change them only through `Map` functions, which keep both
+/// sides of the keyframe <-> map point relation in step.
+struct KeyFrame final {
+  std::uint64_t serial = 0;  ///< Creation order, set by `Map::addKeyFrame`. Never reused.
+  std::int64_t timestampNs = 0;
+  Sophus::SE3d tcw;  ///< World -> camera.
+
+  StereoCamera camera;
+  double thDepth = 0.0;             ///< Close / far depth limit [m] (`Frame::thDepth`).
+  std::vector<float> scaleFactors;  ///< scaleFactor^level of the extractor.
+
+  std::vector<cv::KeyPoint> keypoints;  ///< Left image (`Frame::keypoints`).
+  cv::Mat descriptors;                  ///< Own copy (not shared with the frame), one 32-byte row per keypoint.
+  std::vector<float> uRight;            ///< Per keypoint, -1 = no stereo match.
+  std::vector<float> depth;             ///< Per keypoint [m], -1 = no stereo match.
+
+  std::vector<MapPointId> points;  ///< Per keypoint: the map point it observes; invalid ID = none.
+  /// Keyframes that share map points with this one: weight descending, ties by serial ascending.
+  std::vector<CovisibilityEdge> covisibility;
+
+  /// Camera center in the world frame.
+  [[nodiscard]] Eigen::Vector3d cameraCenter() const { return tcw.inverse().translation(); }
+};
+
+/// Keyframe data of `frame` at pose `tcw`: keypoints, a deep copy of the descriptors, stereo, camera. No map points and
+/// no covisibility yet; `Map::addKeyFrame` sizes `points` and sets the serial.
+[[nodiscard]] KeyFrame makeKeyFrame(const Frame& frame, const Sophus::SE3d& tcw);
+
+}  // namespace orb

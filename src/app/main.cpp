@@ -10,6 +10,7 @@
 #include "io/stereo_rectifier.hpp"
 #include "io/tum_writer.hpp"
 #include "map/frame.hpp"
+#include "map/map.hpp"
 #include "tracking/tracker.hpp"
 
 #include <CLI/CLI.hpp>
@@ -35,6 +36,18 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+namespace {
+
+constexpr std::string_view kNoViewerMessage =
+    "--show needs the glviz viewer: configure with ORB_BUILD_VIEWER=ON and the vcpkg feature 'viewer'";
+
+/// Keypoints of `frame` with a stereo match (positive depth).
+[[nodiscard]] std::size_t countStereoMatches(const orb::Frame& frame) {
+  return static_cast<std::size_t>(std::ranges::count_if(frame.depth, [](float d) { return d > 0.0F; }));
+}
+
+}  // namespace
 
 /// The --show window. Without the glviz viewer this is a stub that fails to open, so `run` has no #ifdef.
 ///
@@ -63,20 +76,22 @@ class ShowSession final {
 
   // ---- Main thread ----
 
-  [[nodiscard]] std::string glVersion() const { return viewer_->glVersion(); }
+  [[nodiscard]] std::string glVersion() const { return viewer->glVersion(); }
 
   /// Before `runWindow` (the worker is not running yet).
-  void setGroundTruth(std::vector<orb::GroundTruthSample> groundTruth, const Sophus::SE3d& T_BS) {
-    viewer_->setGroundTruth(std::move(groundTruth), T_BS);
+  void setGroundTruth(std::vector<orb::GroundTruthSample> groundTruth, const Sophus::SE3d& tBS) {
+    viewer->setGroundTruth(std::move(groundTruth), tBS);
   }
 
   /// Runs the window until the user quits.
-  void runWindow(orb::PlaybackGate& gate) { viewer_->run(gate, frames_, poses_, stats_); }
+  void runWindow(orb::PlaybackGate& gate) { viewer->run(gate, frames, poses, stats); }
 
   // ---- Worker thread ----
 
   /// One tracked pose T_wc (cam0 frame, the same as the --track trajectory): polyline and live ATE.
-  void addEstimatedPose(std::int64_t timestampNs, const Sophus::SE3d& T_W_C) { poses_.push({timestampNs, T_W_C}); }
+  void addEstimatedPose(std::int64_t timestampNs, const Sophus::SE3d& tWC) {
+    poses.push({.timestampNs = timestampNs, .pose = tWC});
+  }
 
   /// Hands the finished frame to the window: pixels and overlay are copied, the worker keeps nothing shared.
   void publish(const orb::StereoImages& raw, const orb::StereoImages& rectified, std::size_t index, std::size_t count,
@@ -86,15 +101,15 @@ class ShowSession final {
                                    .timestampNs = timestampNs,
                                    .before = sideBySide(raw),
                                    .after = sideBySide(rectified),
-                                   .overlay = overlay_};
-    frames_.publish(std::move(frame));
+                                   .overlay = overlay};
+    frames.publish(std::move(frame));
   }
 
   /// Converts the tracker output of this frame to the plain overlay of the viewer (the only place that knows both).
-  void setTracking(const orb::Frame& frame, const orb::TrackingResult& result, const orb::VoMap& map,
-                   cv::Size imageSize, double buildMs, double trackMs, std::size_t nLost, std::size_t frameIndex) {
-    if (!overlay_) overlay_.emplace();
-    orb::viewer::TrackingOverlay& o = *overlay_;
+  void setTracking(const orb::Frame& frame, const orb::TrackingResult& result, const orb::Map& map, cv::Size imageSize,
+                   double buildMs, double trackMs, std::size_t nLost, std::size_t frameIndex) {
+    if (!overlay) overlay.emplace();
+    orb::viewer::TrackingOverlay& o = *overlay;
     o.keypoints.clear();
     o.keypoints.reserve(frame.keypoints.size());
     for (std::size_t k = 0; k < frame.keypoints.size(); ++k) {
@@ -103,59 +118,56 @@ class ShowSession final {
                              .uRight = frame.uRight[k],
                              .depth = frame.depth[k]});
     }
-    // VoMap has no version, but its points never move: they are only appended (new) and removed (old), so the size
-    // plus the first and the last position change whenever the map does (an add + remove of equal count changes the
-    // last point). The positions are copied only then; the in-view flags follow every frame.
-    const MapSignature signature{.size = map.size(),
-                                 .first = map.empty() ? Eigen::Vector3d::Zero().eval() : map.positions.front(),
-                                 .last = map.empty() ? Eigen::Vector3d::Zero().eval() : map.positions.back()};
-    const bool mapChanged = o.mapVersion == 0 || !(signature == mapSignature_);
+    // The map revision goes up on every change of the map: the positions (all map points, slot order) are copied
+    // only then; the in-view flags follow every frame.
+    const bool mapChanged = o.mapVersion == 0 || map.revision() != mapRevision;
     if (mapChanged) {
-      mapSignature_ = signature;
+      mapRevision = map.revision();
       ++o.mapVersion;
-      o.map.resize(map.size());
-      for (std::size_t i = 0; i < map.size(); ++i) {
-        o.map[i] = {.x = static_cast<float>(map.positions[i].x()),
-                    .y = static_cast<float>(map.positions[i].y()),
-                    .z = static_cast<float>(map.positions[i].z())};
-      }
+      o.map.clear();
+      o.map.reserve(map.mapPoints().size());
+      map.mapPoints().forEach([&o](orb::MapPointId, const orb::MapPoint& point) {
+        o.map.push_back({.x = static_cast<float>(point.positionW.x()),
+                         .y = static_cast<float>(point.positionW.y()),
+                         .z = static_cast<float>(point.positionW.z())});
+      });
     }
     bool inViewChanged = mapChanged;
     o.mapPoints.clear();
     const bool tracked = result.state == orb::TrackingState::ok;  // `tcw` is stale otherwise
     const orb::StereoCamera& cam = frame.camera;
-    for (std::size_t i = 0; i < map.size(); ++i) {
+    for (orb::viewer::OverlayMapPoint& point : o.map) {
       std::optional<orb::viewer::OverlayPoint> p;
       if (tracked) {
-        const Eigen::Vector3d pc = result.tcw * map.positions[i];
+        const Eigen::Vector3d pc = result.tcw * Eigen::Vector3d(point.x, point.y, point.z);
         p = orb::viewer::projectToImage(pc.x(), pc.y(), pc.z(), cam.fx, cam.fy, cam.cx, cam.cy, imageSize.width,
                                         imageSize.height);
       }
       if (p) o.mapPoints.push_back(*p);
-      inViewChanged |= o.map[i].inView != p.has_value();
-      o.map[i].inView = p.has_value();
+      inViewChanged |= point.inView != p.has_value();
+      point.inView = p.has_value();
     }
     if (inViewChanged) ++o.inViewVersion;
     o.thDepth = static_cast<float>(frame.thDepth);
     o.stats = {.state = stateName(result.state),
                .keypointsLeft = static_cast<int>(frame.keypoints.size()),
                .keypointsRight = static_cast<int>(frame.keypointsRight.size()),
-               .stereoMatches = static_cast<int>(std::ranges::count_if(frame.depth, [](float d) { return d > 0.0F; })),
+               .stereoMatches = static_cast<int>(countStereoMatches(frame)),
                .numMatches = result.numMatches,
                .numInliers = result.numInliers,
                .buildMs = buildMs,
                .trackMs = trackMs,
                .lostCount = static_cast<int>(nLost)};
-    stats_.push({.frameIndex = frameIndex,
-                 .timestampNs = frame.timestampNs,
-                 .status = trackStatus(result.state),
-                 .lostCount = static_cast<int>(nLost),
-                 .keypoints = o.stats.keypointsLeft,
-                 .stereoMatches = o.stats.stereoMatches,
-                 .mapMatches = o.stats.numMatches,
-                 .inliers = o.stats.numInliers,
-                 .buildMs = buildMs,
-                 .trackMs = trackMs});
+    stats.push({.frameIndex = frameIndex,
+                .timestampNs = frame.timestampNs,
+                .status = trackStatus(result.state),
+                .lostCount = static_cast<int>(nLost),
+                .keypoints = o.stats.keypointsLeft,
+                .stereoMatches = o.stats.stereoMatches,
+                .mapMatches = o.stats.numMatches,
+                .inliers = o.stats.numInliers,
+                .buildMs = buildMs,
+                .trackMs = trackMs});
     if (result.state == orb::TrackingState::ok) {  // the same T_wc as the --track trajectory
       const Eigen::Vector3d position = result.tcw.inverse().translation();
       o.trajectory.push_back({.x = position.x(), .z = position.z()});
@@ -187,14 +199,7 @@ class ShowSession final {
     return "unknown";
   }
 
-  struct MapSignature {
-    std::size_t size = 0;
-    Eigen::Vector3d first = Eigen::Vector3d::Zero();
-    Eigen::Vector3d last = Eigen::Vector3d::Zero();
-    bool operator==(const MapSignature&) const = default;
-  };
-
-  explicit ShowSession(std::unique_ptr<orb::viewer::Viewer> viewer) : viewer_(std::move(viewer)) {}
+  explicit ShowSession(std::unique_ptr<orb::viewer::Viewer> window) : viewer(std::move(window)) {}
 
   /// Left | right side by side, without lines (the viewer draws them as an overlay), as an owned copy.
   static orb::viewer::ViewerImage sideBySide(const orb::StereoImages& images) {
@@ -215,14 +220,14 @@ class ShowSession final {
   }
 
   // Window side (main thread). The viewer is only used there.
-  std::unique_ptr<orb::viewer::Viewer> viewer_;
+  std::unique_ptr<orb::viewer::Viewer> viewer;
   // Hand-off (thread safe). The worker writes, the window reads.
-  orb::SnapshotBuffer<orb::viewer::ViewerFrame> frames_;
-  orb::EventQueue<orb::viewer::EstimatedPose> poses_;
-  orb::EventQueue<orb::viewer::FrameStats> stats_;
+  orb::SnapshotBuffer<orb::viewer::ViewerFrame> frames;
+  orb::EventQueue<orb::viewer::EstimatedPose> poses;
+  orb::EventQueue<orb::viewer::FrameStats> stats;
   // Worker side only.
-  MapSignature mapSignature_;
-  std::optional<orb::viewer::TrackingOverlay> overlay_;  ///< Set once --track feeds `setTracking`.
+  std::uint64_t mapRevision = 0;                        ///< `Map::revision` of the positions in the overlay.
+  std::optional<orb::viewer::TrackingOverlay> overlay;  ///< Set once --track feeds `setTracking`.
 };
 
 }  // namespace
@@ -235,15 +240,14 @@ class ShowSession final {
 
   [[nodiscard]] static std::expected<std::unique_ptr<ShowSession>, std::string> open(const std::string&, int,
                                                                                      const std::string&) {
-    return std::unexpected(
-        "--show needs the glviz viewer: configure with ORB_BUILD_VIEWER=ON and the vcpkg feature 'viewer'");
+    return std::unexpected(std::string{kNoViewerMessage});
   }
   [[nodiscard]] std::string glVersion() const { return {}; }
   void setGroundTruth(const std::vector<orb::GroundTruthSample>&, const Sophus::SE3d&) {}
   void runWindow(orb::PlaybackGate&) {}
   void addEstimatedPose(std::int64_t, const Sophus::SE3d&) {}
   void publish(const orb::StereoImages&, const orb::StereoImages&, std::size_t, std::size_t, std::int64_t) {}
-  void setTracking(const orb::Frame&, const orb::TrackingResult&, const orb::VoMap&, cv::Size, double, double,
+  void setTracking(const orb::Frame&, const orb::TrackingResult&, const orb::Map&, cv::Size, double, double,
                    std::size_t, std::size_t) {}
 };
 
@@ -283,7 +287,8 @@ struct Options final {
   app.add_option("--dump-depth", o.depthDir,
                  "Extract ORB features, match stereo and save a depth overlay of every --save-every-th pair here");
   app.add_flag("--track", o.track,
-               "Run the visual odometry (stereo, motion model + pose optimization) and write the camera trajectory");
+               "Run stereo tracking (motion model, local map, keyframes; no local mapping yet) and write the camera "
+               "trajectory");
   app.add_option("--trajectory", o.trajectoryPath,
                  "TUM trajectory written by --track: cam0 pose T_wc per tracked frame (cam0 frame, not the IMU body "
                  "frame: convert with T_BS before evo, see tools/eval)");
@@ -353,7 +358,7 @@ struct Options final {
 [[nodiscard]] std::expected<void, std::string> dumpDepthOverlay(const std::filesystem::path& depthDir,
                                                                 std::int64_t timestampNs, const cv::Mat& left,
                                                                 const orb::Frame& frame) {
-  const auto nMatched = static_cast<std::size_t>(std::ranges::count_if(frame.depth, [](float d) { return d > 0.0F; }));
+  const std::size_t nMatched = countStereoMatches(frame);
   spdlog::info("t={} keypoints L/R {}/{}, stereo matches {} ({:.0f} %)", timestampNs, frame.keypoints.size(),
                frame.keypointsRight.size(), nMatched,
                frame.keypoints.empty()
@@ -384,139 +389,254 @@ void loadGroundTruth(const std::filesystem::path& sequenceDir, ShowSession& view
   viewer.setGroundTruth(*groundTruth, sensor->T_BS);
 }
 
+/// Milliseconds since `start` on the steady clock.
+[[nodiscard]] double elapsedMs(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+/// Creates `dir` and its parents. An empty path means the option was not given: nothing to do. `what` names the
+/// directory in the error ("output", "depth").
+[[nodiscard]] std::expected<void, std::string> ensureDirectory(const std::filesystem::path& dir,
+                                                               std::string_view what) {
+  if (dir.empty()) {
+    return {};
+  }
+  std::error_code errorCode;
+  std::filesystem::create_directories(dir, errorCode);
+  if (errorCode) {
+    return std::unexpected(std::format("cannot create {} directory {}: {}", what, dir.string(), errorCode.message()));
+  }
+  return {};
+}
+
+/// The last component of the sequence directory, for the window title. "data/V1_01_easy/" has an empty filename():
+/// fall back to its parent_path().
+[[nodiscard]] std::string sequenceName(const std::filesystem::path& sequenceDir) {
+  const std::filesystem::path name =
+      sequenceDir.has_filename() ? sequenceDir.filename() : sequenceDir.parent_path().filename();
+  return name.string();
+}
+
+/// Everything loaded and built once before the frame loop. The pipeline references it, so it must outlive the pipeline.
+struct Setup final {
+  std::vector<orb::StereoPairPaths> pairs;
+  orb::StereoRectifier rectifier;
+  orb::StereoCamera stereoCamera;
+  orb::FrameParams frameParams;
+  orb::OrbExtractor extractor;
+  cv::Size expectedSize;  ///< Size of the rectified images.
+  std::size_t nFrames = 0;
+};
+
+/// Loads the settings and the sequence, creates the output directories and builds the rectifier and the extractor.
+/// Logs the sequence and camera summary. The error is the message to log.
+[[nodiscard]] std::expected<Setup, std::string> loadSetup(const Options& opts) {
+  const auto config = orb::load_config(opts.settingsPath);
+  if (!config) {
+    return std::unexpected(config.error().message);
+  }
+  const orb::Config& cfg = *config;
+
+  auto pairs = orb::load_euroc_pairs(opts.sequenceDir);
+  if (!pairs) {
+    return std::unexpected(pairs.error().message);
+  }
+
+  spdlog::info("{} stereo pairs in {}", pairs->size(), opts.sequenceDir.string());
+  spdlog::info("rectified camera: {}x{}, fx={:.4f}, cx={:.4f}, cy={:.4f}, baseline={:.4f} m", cfg.camera.width,
+               cfg.camera.height, cfg.camera.fx, cfg.camera.cx, cfg.camera.cy, cfg.camera.baseline());
+
+  if (auto created = ensureDirectory(opts.outputDir, "output"); !created) {
+    return std::unexpected(std::move(created.error()));
+  }
+
+  const cv::Size expectedSize{cfg.camera.width, cfg.camera.height};
+  auto rectifier = orb::StereoRectifier::create(cfg.left, cfg.right, expectedSize);
+  if (!rectifier) {
+    return std::unexpected(rectifier.error().message);
+  }
+
+  if (auto created = ensureDirectory(opts.depthDir, "depth"); !created) {
+    return std::unexpected(std::move(created.error()));
+  }
+
+  const std::size_t nFrames = opts.maxFrames == 0 ? pairs->size() : std::min(opts.maxFrames, pairs->size());
+  return Setup{
+      .pairs = std::move(*pairs),
+      .rectifier = std::move(*rectifier),
+      .stereoCamera =
+          {.fx = cfg.camera.fx, .fy = cfg.camera.fy, .cx = cfg.camera.cx, .cy = cfg.camera.cy, .bf = cfg.camera.bf},
+      // `ThDepth` in the settings file is a factor of the baseline (35 in EuRoC.yaml), like FrameParams::thDepthFactor.
+      .frameParams = {.thDepthFactor = cfg.th_depth},
+      .extractor = orb::OrbExtractor({.nFeatures = cfg.orb.n_features,
+                                      .scaleFactor = cfg.orb.scale_factor,
+                                      .nLevels = cfg.orb.n_levels,
+                                      .iniThFast = cfg.orb.ini_th_fast,
+                                      .minThFast = cfg.orb.min_th_fast}),
+      .expectedSize = expectedSize,
+      .nFrames = nFrames,
+  };
+}
+
+/// --show: opens the window and, with --track, hands it the ground truth. The error is the message to log.
+[[nodiscard]] std::expected<std::unique_ptr<ShowSession>, std::string> openShowSession(const Options& opts) {
+  auto opened = ShowSession::open(opts.layoutPath, opts.lineStep, sequenceName(opts.sequenceDir));
+  if (!opened) {
+    return std::unexpected(std::format("cannot open the viewer: {}", opened.error()));
+  }
+  std::unique_ptr<ShowSession> session = std::move(*opened);
+  spdlog::info("viewer: OpenGL {}", session->glVersion());
+  if (opts.track) loadGroundTruth(opts.sequenceDir, *session);
+  return session;
+}
+
 /// Everything the frame loop needs and keeps: load, rectify, (build a frame, track), optionally hand the result to the
 /// window. The same `processFrame` serves the plain loop and the worker thread of --show, so the output is the same.
 class Pipeline final {
  public:
   const Options& opts;
-  const std::vector<orb::StereoPairPaths>& pairs;
-  const orb::StereoRectifier& rectifier;
-  const orb::StereoCamera& stereoCamera;
-  const orb::FrameParams& frameParams;
-  const orb::OrbExtractor& extractor;
-  cv::Size expectedSize;
-  std::size_t nFrames = 0;
+  const Setup& setup;
   ShowSession* show = nullptr;  ///< Null without --show.
 
-  Pipeline(const Options& options, const std::vector<orb::StereoPairPaths>& pairPaths,
-           const orb::StereoRectifier& stereoRectifier, const orb::StereoCamera& camera, const orb::FrameParams& params,
-           const orb::OrbExtractor& orbExtractor, cv::Size size, std::size_t frames, ShowSession* showSession)
-      : opts(options),
-        pairs(pairPaths),
-        rectifier(stereoRectifier),
-        stereoCamera(camera),
-        frameParams(params),
-        extractor(orbExtractor),
-        expectedSize(size),
-        nFrames(frames),
-        show(showSession) {}
+  Pipeline(const Options& options, const Setup& loaded, ShowSession* showSession)
+      : opts(options), setup(loaded), show(showSession) {}
 
   double totalMs = 0.0;
   std::size_t processed = 0;
 
-  // Visual odometry (--track): one tracker for the whole sequence; poses are collected and written at the end.
+  // Tracking (--track): one tracker for the whole sequence; poses are collected and written at the end.
   orb::Tracker tracker;
   std::vector<orb::TimedPose> trajectory;
   std::size_t nLost = 0;
   double buildMs = 0.0;  // buildFrame: features + stereo matching
   double trackMs = 0.0;  // Tracker::track only
 
-  /// Handles frame `i`. Returns false after a fatal error (already logged).
-  [[nodiscard]] bool processFrame(std::size_t i) {
-    const orb::StereoPairPaths& paths = pairs[i];
+  /// Handles frame `i`. The error is the message to log; the caller stops the loop on it.
+  [[nodiscard]] std::expected<void, std::string> processFrame(std::size_t i) {
+    const orb::StereoPairPaths& paths = setup.pairs[i];
 
     const auto images = orb::load_stereo_images(paths);
     if (!images) {
-      spdlog::error("{}", images.error().message);
-      return false;
+      return std::unexpected(images.error().message);
     }
 
-    const auto start = std::chrono::steady_clock::now();
-    const auto rectified = rectifier.rectify(*images);
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    const auto rectified = rectify(i, paths.timestamp_ns, *images);
     if (!rectified) {
-      spdlog::error("frame {} (t={}): {}", i, paths.timestamp_ns, rectified.error().message);
-      return false;
+      return std::unexpected(rectified.error());
     }
 
-    if (const auto valid = validate(*rectified, expectedSize); !valid) {
-      spdlog::error("frame {} (t={}): {}", i, paths.timestamp_ns, valid.error());
-      return false;
-    }
-
-    totalMs += ms;
-    ++processed;
-    spdlog::debug("frame {} t={} rectify {:.3f} ms", i, paths.timestamp_ns, ms);
-
-    if (!opts.outputDir.empty() && i % opts.saveEvery == 0) {
+    const bool saveThisFrame = i % opts.saveEvery == 0;
+    if (!opts.outputDir.empty() && saveThisFrame) {
       const auto saved = saveCheckImage(opts.outputDir, paths.timestamp_ns, *rectified, opts.lineStep);
       if (!saved) {
-        spdlog::error("{}", saved.error());
-        return false;
+        return std::unexpected(saved.error());
       }
       spdlog::debug("saved {}", saved->string());
     }
 
-    // One frame (features + stereo depth) serves both the depth dump and the tracker.
-    const bool dumpDepth = !opts.depthDir.empty() && i % opts.saveEvery == 0;
-    std::optional<orb::Frame> frame;
-    double frameBuildMs = 0.0;
+    const bool dumpDepth = !opts.depthDir.empty() && saveThisFrame;
     if (dumpDepth || opts.track) {
-      const auto buildStart = std::chrono::steady_clock::now();
-      frame.emplace(
-          orb::buildFrame(rectified->left, rectified->right, paths.timestamp_ns, stereoCamera, extractor, frameParams));
-      frameBuildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildStart).count();
-      buildMs += frameBuildMs;
-    }
-
-    if (dumpDepth) {
-      if (const auto dumped = dumpDepthOverlay(opts.depthDir, paths.timestamp_ns, rectified->left, *frame); !dumped) {
-        spdlog::error("{}", dumped.error());
-        return false;
+      if (auto analyzed = analyze(i, paths.timestamp_ns, *rectified, dumpDepth); !analyzed) {
+        return analyzed;
       }
     }
 
-    if (opts.track) {
-      const auto trackStart = std::chrono::steady_clock::now();
-      const orb::TrackingResult result = tracker.track(*frame);
-      const double frameTrackMs =
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - trackStart).count();
-      trackMs += frameTrackMs;
-      if (result.state == orb::TrackingState::ok) {
-        // The trajectory is T_wc (camera center and orientation in the world), as evo expects.
-        trajectory.push_back({.timestamp_ns = paths.timestamp_ns, .pose = result.tcw.inverse()});
-        if (show != nullptr) show->addEstimatedPose(paths.timestamp_ns, trajectory.back().pose);
-      } else {
-        ++nLost;
-      }
-      if (show != nullptr) {
-        show->setTracking(*frame, result, tracker.map(), expectedSize, frameBuildMs, frameTrackMs, nLost, i);
-      }
-    }
-
-    if (show != nullptr) show->publish(*images, *rectified, i, nFrames, paths.timestamp_ns);
-    return true;
+    if (show != nullptr) show->publish(*images, *rectified, i, setup.nFrames, paths.timestamp_ns);
+    return {};
   }
 
-  /// Logs the totals and writes the --track trajectory. Returns the process exit code.
-  [[nodiscard]] int finish() const {
+  /// Logs the totals and writes the --track trajectory. The error is the message to log.
+  [[nodiscard]] std::expected<void, std::string> finish() const {
     if (processed > 0) {
       spdlog::info("rectified {} pairs, mean {:.3f} ms per pair", processed, totalMs / static_cast<double>(processed));
     }
-    if (opts.track) {
-      const double perFrame = processed > 0 ? 1.0 / static_cast<double>(processed) : 0.0;
-      spdlog::info(
-          "tracked {} of {} frames ({} without pose), mean per frame: {:.1f} ms buildFrame, {:.1f} ms tracking",
-          trajectory.size(), processed, nLost, buildMs * perFrame, trackMs * perFrame);
-      if (const auto written = orb::write_tum_trajectory(opts.trajectoryPath, trajectory); !written) {
-        spdlog::error("{}", written.error().message);
-        return EXIT_FAILURE;
-      }
-      spdlog::info("trajectory written to {}", opts.trajectoryPath.string());
+    if (!opts.track) {
+      return {};
     }
-    return EXIT_SUCCESS;
+    const double perFrame = processed > 0 ? 1.0 / static_cast<double>(processed) : 0.0;
+    spdlog::info("tracked {} of {} frames ({} without pose), mean per frame: {:.1f} ms buildFrame, {:.1f} ms tracking",
+                 trajectory.size(), processed, nLost, buildMs * perFrame, trackMs * perFrame);
+    if (const auto written = orb::write_tum_trajectory(opts.trajectoryPath, trajectory); !written) {
+      return std::unexpected(written.error().message);
+    }
+    spdlog::info("trajectory written to {}", opts.trajectoryPath.string());
+    return {};
+  }
+
+  /// Rectifies and validates the raw pair of frame `i` and adds the rectification time to the totals. The error
+  /// names the frame.
+  [[nodiscard]] std::expected<orb::StereoImages, std::string> rectify(std::size_t i, std::int64_t timestampNs,
+                                                                      const orb::StereoImages& images) {
+    const auto start = std::chrono::steady_clock::now();
+    auto rectified = setup.rectifier.rectify(images);
+    const double ms = elapsedMs(start);
+    if (!rectified) {
+      return std::unexpected(std::format("frame {} (t={}): {}", i, timestampNs, rectified.error().message));
+    }
+    if (const auto valid = validate(*rectified, setup.expectedSize); !valid) {
+      return std::unexpected(std::format("frame {} (t={}): {}", i, timestampNs, valid.error()));
+    }
+
+    totalMs += ms;
+    ++processed;
+    spdlog::debug("frame {} t={} rectify {:.3f} ms", i, timestampNs, ms);
+    return std::move(*rectified);
+  }
+
+  /// Builds the frame of the rectified pair (features + stereo depth) once; it serves both the depth dump and the
+  /// tracker. The error is the message to log.
+  [[nodiscard]] std::expected<void, std::string> analyze(std::size_t i, std::int64_t timestampNs,
+                                                         const orb::StereoImages& rectified, bool dumpDepth) {
+    const auto buildStart = std::chrono::steady_clock::now();
+    const orb::Frame frame = orb::buildFrame(rectified.left, rectified.right, timestampNs, setup.stereoCamera,
+                                             setup.extractor, setup.frameParams);
+    const double frameBuildMs = elapsedMs(buildStart);
+    buildMs += frameBuildMs;
+
+    if (dumpDepth) {
+      if (auto dumped = dumpDepthOverlay(opts.depthDir, timestampNs, rectified.left, frame); !dumped) {
+        return dumped;
+      }
+    }
+    if (opts.track) {
+      track(i, timestampNs, frame, frameBuildMs);
+    }
+    return {};
+  }
+
+  /// --track: tracks `frame`, records its pose T_wc (or counts it lost) and hands the result to the window.
+  void track(std::size_t i, std::int64_t timestampNs, const orb::Frame& frame, double frameBuildMs) {
+    const auto trackStart = std::chrono::steady_clock::now();
+    const orb::TrackingResult result = tracker.track(frame);
+    const double frameTrackMs = elapsedMs(trackStart);
+    trackMs += frameTrackMs;
+    if (result.state == orb::TrackingState::ok) {
+      // The trajectory is T_wc (camera center and orientation in the world), as evo expects.
+      trajectory.push_back({.timestamp_ns = timestampNs, .pose = result.tcw.inverse()});
+      if (show != nullptr) show->addEstimatedPose(timestampNs, trajectory.back().pose);
+    } else {
+      ++nLost;
+    }
+    if (show != nullptr) {
+      // Under the map's read lock: the overlay copies what it needs from the map and keeps no reference to it.
+      tracker.map().read([&](const orb::Map& map) {
+        show->setTracking(frame, result, map, setup.expectedSize, frameBuildMs, frameTrackMs, nLost, i);
+      });
+    }
   }
 };
+
+/// No window: the plain single-thread loop, nothing is handed to another thread. Returns false after a fatal error
+/// (already logged).
+[[nodiscard]] bool runPlain(Pipeline& pipeline) {
+  for (std::size_t i = 0; i < pipeline.setup.nFrames; ++i) {
+    if (const auto done = pipeline.processFrame(i); !done) {
+      spdlog::error("{}", done.error());
+      return false;
+    }
+  }
+  return true;
+}
 
 /// --show: the window runs here (main thread), the frame loop on a worker `std::jthread`. The worker publishes each
 /// frame, then waits on the gate (paused at the start: Step or Play advances). Closing the window requests a stop,
@@ -525,12 +645,14 @@ class Pipeline final {
   orb::PlaybackGate gate(pipeline.opts.autoplay);  // paused at the start unless --autoplay
   bool failed = false;                             // written by the worker, read after join()
   std::jthread worker([&](const std::stop_token& stop) {
-    for (std::size_t i = 0; i < pipeline.nFrames && !stop.stop_requested(); ++i) {
-      if (!pipeline.processFrame(i)) {
+    const std::size_t nFrames = pipeline.setup.nFrames;
+    for (std::size_t i = 0; i < nFrames && !stop.stop_requested(); ++i) {
+      if (const auto done = pipeline.processFrame(i); !done) {
+        spdlog::error("{}", done.error());
         failed = true;
         break;
       }
-      if (i + 1 < pipeline.nFrames && !gate.waitForNext(stop)) break;
+      if (i + 1 < nFrames && !gate.waitForNext(stop)) break;
     }
     gate.finish();
   });
@@ -543,93 +665,40 @@ class Pipeline final {
 /// Runs the whole pipeline. Returns the process exit code.
 [[nodiscard]] int run(const Options& opts) {
   if (opts.show && !ShowSession::kAvailable) {  // before any work: the build cannot honour the flag
-    spdlog::error("--show needs the glviz viewer: configure with ORB_BUILD_VIEWER=ON and the vcpkg feature 'viewer'");
+    spdlog::error("{}", kNoViewerMessage);
     return EXIT_FAILURE;
   }
   if (opts.verbose) {
     spdlog::set_level(spdlog::level::debug);
   }
 
-  const auto config = orb::load_config(opts.settingsPath);
-  if (!config) {
-    spdlog::error("{}", config.error().message);
+  const auto setup = loadSetup(opts);
+  if (!setup) {
+    spdlog::error("{}", setup.error());
     return EXIT_FAILURE;
   }
-  const orb::Config& cfg = *config;
-
-  const auto pairs = orb::load_euroc_pairs(opts.sequenceDir);
-  if (!pairs) {
-    spdlog::error("{}", pairs.error().message);
-    return EXIT_FAILURE;
-  }
-
-  spdlog::info("{} stereo pairs in {}", pairs->size(), opts.sequenceDir.string());
-  spdlog::info("rectified camera: {}x{}, fx={:.4f}, cx={:.4f}, cy={:.4f}, baseline={:.4f} m", cfg.camera.width,
-               cfg.camera.height, cfg.camera.fx, cfg.camera.cx, cfg.camera.cy, cfg.camera.baseline());
-
-  if (!opts.outputDir.empty()) {
-    std::error_code errorCode;
-    std::filesystem::create_directories(opts.outputDir, errorCode);
-    if (errorCode) {
-      spdlog::error("cannot create output directory {}: {}", opts.outputDir.string(), errorCode.message());
-      return EXIT_FAILURE;
-    }
-  }
-
-  const cv::Size expectedSize{cfg.camera.width, cfg.camera.height};
-  const auto rectifier = orb::StereoRectifier::create(cfg.left, cfg.right, expectedSize);
-  if (!rectifier) {
-    spdlog::error("{}", rectifier.error().message);
-    return EXIT_FAILURE;
-  }
-
-  if (!opts.depthDir.empty()) {
-    std::error_code errorCode;
-    std::filesystem::create_directories(opts.depthDir, errorCode);
-    if (errorCode) {
-      spdlog::error("cannot create depth directory {}: {}", opts.depthDir.string(), errorCode.message());
-      return EXIT_FAILURE;
-    }
-  }
-  const orb::StereoCamera stereoCamera{
-      .fx = cfg.camera.fx, .fy = cfg.camera.fy, .cx = cfg.camera.cx, .cy = cfg.camera.cy, .bf = cfg.camera.bf};
-  // `ThDepth` in the settings file is a factor of the baseline (35 in EuRoC.yaml), like FrameParams::thDepthFactor.
-  const orb::FrameParams frameParams{.thDepthFactor = cfg.th_depth};
-  const orb::OrbExtractor extractor({.nFeatures = cfg.orb.n_features,
-                                     .scaleFactor = cfg.orb.scale_factor,
-                                     .nLevels = cfg.orb.n_levels,
-                                     .iniThFast = cfg.orb.ini_th_fast,
-                                     .minThFast = cfg.orb.min_th_fast});
-
-  const std::size_t nFrames = opts.maxFrames == 0 ? pairs->size() : std::min(opts.maxFrames, pairs->size());
 
   std::unique_ptr<ShowSession> session;
   if (opts.show) {
-    // "data/V1_01_easy/" has an empty filename(): fall back to its parent_path().
-    const std::filesystem::path name =
-        opts.sequenceDir.has_filename() ? opts.sequenceDir.filename() : opts.sequenceDir.parent_path().filename();
-    auto opened = ShowSession::open(opts.layoutPath, opts.lineStep, name.string());
+    auto opened = openShowSession(opts);
     if (!opened) {
-      spdlog::error("cannot open the viewer: {}", opened.error());
+      spdlog::error("{}", opened.error());
       return EXIT_FAILURE;
     }
     session = std::move(*opened);
-    spdlog::info("viewer: OpenGL {}", session->glVersion());
-    if (opts.track) loadGroundTruth(opts.sequenceDir, *session);
   }
 
-  Pipeline pipeline(opts, *pairs, *rectifier, stereoCamera, frameParams, extractor, expectedSize, nFrames,
-                    session.get());
-
-  if (session) {
-    if (!runShown(pipeline, *session)) return EXIT_FAILURE;
-  } else {
-    // No window: the plain single-thread loop, nothing is handed to another thread.
-    for (std::size_t i = 0; i < nFrames; ++i) {
-      if (!pipeline.processFrame(i)) return EXIT_FAILURE;
-    }
+  Pipeline pipeline(opts, *setup, session.get());
+  const bool completed = session ? runShown(pipeline, *session) : runPlain(pipeline);
+  if (!completed) {
+    return EXIT_FAILURE;
   }
-  return pipeline.finish();
+
+  if (const auto finished = pipeline.finish(); !finished) {
+    spdlog::error("{}", finished.error());
+    return EXIT_FAILURE;
+  }
+  return EXIT_SUCCESS;
 }
 
 }  // namespace

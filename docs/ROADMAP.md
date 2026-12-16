@@ -513,14 +513,15 @@ Keyframe = a selected frame stored in the map. Covisibility graph = keyframes li
 
 **Tasks**
 
-- [ ] **[YOU]** `KeyFrame` and `MapPoint`:
-  - [ ] Representative descriptor (the one with the smallest median distance to the others).
-  - [ ] Mean viewing direction (normal).
-  - [ ] Valid distance range (scale invariance).
-- [ ] **[YOU]** Covisibility graph.
+- [x] **[YOU]** `KeyFrame` and `MapPoint` (`src/map/keyframe.*`, `src/map/map_point.*`; written by an agent at the user's request):
+  - [x] Representative descriptor (the one with the smallest median distance to the others).
+  - [x] Mean viewing direction (normal).
+  - [x] Valid distance range (scale invariance), plus the predicted pyramid level.
+- [x] **[YOU]** Covisibility graph: weights = shared points, mirrored edges (`Map::updateCovisibility`), best-N query (`Map::bestCovisibleKeyFrames`).
 - [ ] **[YOU]** Spanning tree.
-- [ ] **[YOU]** `TrackLocalMap`: match against the local map, then motion-only BA.
-- [ ] **[YOU]** Stereo keyframe decision: fewer than 100 tracked close points **and** more than 70 new close points could be created.
+- [x] **[YOU]** `TrackLocalMap`: match against the local map, then motion-only BA (`buildLocalMap` + `trackLocalMap`, `src/tracking`).
+- [x] **[YOU]** Stereo keyframe decision: fewer than 100 tracked close points **and** more than 70 new close points could be created (`needNewKeyFrame`; new keyframes get map points from stereo depth, `insertKeyFrame`).
+  - Real data, V1_01_easy, full run, gcc-release, single thread, no local mapping yet (`stereo_euroc --track`, then `tools/eval/ate.py`): 2912 / 2912 frames tracked, **ATE RMSE 0.0393 m** (mean 0.0363, median 0.0351, max 0.0888), track length 58.00 m against 58.56 m ground truth; 67 keyframes, 22297 map points at the end; about 2.1 ms per frame in `Tracker::track`. (Phase 4 VO with `VoMap`, same run: 2912 / 2912, RMSE 0.1361 m.)
 - [ ] **[YOU]** `LocalMapping`:
   - [ ] Process new keyframe.
   - [ ] Map point culling.
@@ -528,13 +529,14 @@ Keyframe = a selected frame stored in the map. Covisibility graph = keyframes li
   - [ ] `SearchInNeighbors` fusion of duplicate points.
   - [ ] Local BA with Ceres (`DENSE_SCHUR`).
   - [ ] Keyframe culling: drop keyframes whose points are 90% redundant.
-- [ ] **[YOU]** Memory model (see `docs/architecture.md`):
-  - [ ] The `Map` owns `KeyFrame` and `MapPoint` objects in slot-map arenas (one array per type).
-  - [ ] Objects refer to each other by generational IDs (`{index, generation}`), not pointers. Deleting an object bumps its slot's generation, so a stale ID fails lookup cleanly. This replaces `shared_ptr`/`weak_ptr` and the "bad" flag.
-  - [ ] Each `KeyFrame` / `MapPoint` also gets a creation `serial` from a counter that only goes up and is never reused. Use it for ordering and per-round markers. Use the slot ID only for lookup.
-  - [ ] Iterate in ID order, not heap-address order, so runs are deterministic.
-  - [ ] Map updates follow read → compute → apply: copy a small problem out under a shared lock, run the pure kernel with no lock held, then apply the result under an exclusive lock, skipping stale IDs.
-- [ ] **[AGENT]** Generic `SlotMap<T>` container with generational IDs, plus gtests (insert, erase, stale-ID lookup, stable iteration order).
+- [x] **[YOU]** Memory model (see `docs/architecture.md`; `src/map/map.*`):
+  - [x] The `Map` owns `KeyFrame` and `MapPoint` objects in slot-map arenas (one array per type).
+  - [x] Objects refer to each other by generational IDs (`{index, generation}`), not pointers. Deleting an object bumps its slot's generation, so a stale ID fails lookup cleanly. This replaces `shared_ptr`/`weak_ptr` and the "bad" flag.
+  - [x] Each `KeyFrame` / `MapPoint` also gets a creation `serial` from a counter that only goes up and is never reused. Use it for ordering and per-round markers. Use the slot ID only for lookup.
+  - [x] Iterate in ID order, not heap-address order, so runs are deterministic.
+  - [x] Map updates follow read → compute → apply: copy a small problem out under a shared lock, run the pure kernel with no lock held, then apply the result under an exclusive lock, skipping stale IDs. (`SharedMap::read` / `write`; the tracker reads the last-frame points and the local map, computes without the lock, and writes only keyframe insertions.)
+  - [x] Two-way observation sync: changed only through `Map` functions; debug check `Map::invariantViolations` with gtests (`tests/map_test.cpp`).
+- [x] **[AGENT]** Generic `SlotMap<T>` container with generational IDs, plus gtests (insert, erase, stale-ID lookup, stable iteration order). (`src/core/slot_map.hpp`, `tests/slot_map_test.cpp`)
 - [ ] **[AGENT]** Google Benchmark: local BA problem size vs time.
 - [ ] **[AGENT]** Script to run all MH and V1 sequences and collect ATE.
 
@@ -677,7 +679,7 @@ Known, deliberate differences (so that a diff against the original oracle is not
 - **Keypoints are AoS `cv::KeyPoint`** (the architecture document prefers SoA). Revisit if profiling asks for it.
 - **`KeypointGrid` / `featuresInArea` live in `src/features/keypoint_grid.*`** (moved out of `map/frame.hpp`, same namespace and names), because `searchByProjection` is a `features` kernel and `features` must not depend on `map`.
 - **`searchByProjection` is one-to-one**: a keypoint claimed by several map points keeps only the closest one (the original allows duplicates). The ratio test (`nnRatio`) is off by default for the last-frame search, as in the original. The level range is a fixed `level - 1 .. level + 1` (parameters `levelsBelow` / `levelsAbove`); the original picks the range from the forward / backward camera motion.
-- **VO map is a flat struct of arrays (`VoMap`)** with a "last observed frame" per point; points unseen for more than 2 frames are dropped. The original matches against `LastFrame` points only. Matched points take the newest descriptor (the original keeps a distinctive descriptor per point).
+- **(Phase 4, replaced in Phase 6 by the keyframe map, see below.) VO map was a flat struct of arrays (`VoMap`)** with a "last observed frame" per point; points unseen for more than 2 frames are dropped. The original matches against `LastFrame` points only. Matched points take the newest descriptor (the original keeps a distinctive descriptor per point).
 - **Map initialization** needs `minInitPoints = 50` keypoints with a stereo depth (the original: more than 500 keypoints). The stereo VO has no keyframe yet: new points are created after every tracked frame from the nearest unmatched keypoints (all close ones, at least 100), like the original's temporary points.
 - **Fallback tracking** (no bag of words yet): when the motion model fails the search is repeated around the last pose with a 4 x wider radius. After `maxLostFrames` (10) failures the map is dropped and the tracker initializes again at the last good pose (the original resets the whole system).
 - **Pose optimizer solves the normal equations with a hand-written 6 x 6 Cholesky**, not `Eigen::LDLT`: GCC 15 `-O3` reports a false `-Wnull-dereference` inside Eigen's LDLT (an error with warnings-as-errors). It lives in `detail::solveSpd6` (`optim/spd_solve.hpp`); a pivot below `1e-12` times its diagonal entry counts as singular and stops the optimization at the pose reached.
@@ -685,6 +687,23 @@ Known, deliberate differences (so that a diff against the original oracle is not
 - **Plain Gauss-Newton**, no Levenberg-Marquardt damping and no cost check after a step; the original uses g2o's LM. A step is never rejected here, so a very bad initial pose can diverge (the constant-velocity prediction is close enough in practice).
 - **Orientation histogram uses 30 bins of 12 degrees** (`orientationBins = 30`, bin = `round(angle * 30 / 360)`). As far as we can tell the original computes the bin with `factor = 1 / HISTO_LENGTH` (= 1/30) instead of `HISTO_LENGTH / 360`, so its bins are effectively 30 degrees wide (about 12 used); kept as a quirk-free variant here. Not verified against a patched build.
 - **`addNewPoints` counts only the points it adds.** The original's `nPoints` (the temporary points of `UpdateLastFrame`) also includes the keypoints that already have a map point, and stops at `depth > thDepth && nPoints > 100`; here the 100-point minimum applies to new points only, so a few more far points can be added.
+- **`addNewPoints` became `selectNewPointKeypoints`** (same rule, now used for the temporary points of the last frame and for the new points of a keyframe).
+
+Phase 6 (map, keyframes, tracking against the local map; written by an agent at the user's request):
+
+- **`SlotMap<T>` is header-only in `core`** (`core/slot_map.hpp`), IDs are `SlotId<T>` (`KeyFrameId`, `MapPointId` do not convert into each other). Freed slots are reused last-in first-out; a slot whose generation would wrap is retired. `clear()` bumps every generation (old IDs stay stale) and refills from index 0.
+- **One serial counter for keyframes and points** (the `Map`'s `nextSerial`, starts at 1, survives `clear()`).
+- **`Map` is a class**, not a struct: the arenas are private, readers get const access, every change goes through `addKeyFrame`, `addMapPoint`, `addObservation`, `eraseObservation`, `eraseMapPoint`, `updateMapPoint`, `updateCovisibility`, `clear`. `SharedMap` wraps it with the one `std::shared_mutex` (`read` / `write` return the callable's result by value, so no reference leaves the lock). `Map::revision()` goes up on every change (the viewer overlay uses it to know when to copy the points).
+- **`eraseObservation` erases a point left without observations** and hands the reference keyframe to the oldest remaining observer. The original sets the bad flag at <= 2 observations; that is culling policy and comes with local mapping.
+- **Covisibility** is recomputed per keyframe by `updateCovisibility` (like the original's `UpdateConnections`) and mirrored into the neighbors, so edges are always symmetric; weight >= 15, else only the strongest edge. Edges are sorted by weight, ties by serial (the edge keeps a copy of the neighbor's serial). Erasing points does not update weights by itself.
+- **`MapPoint::normal` is a unit vector** (camera -> point). The original keeps the mean of the unit rays without normalizing it again. The projection matcher wants the opposite direction (point -> camera), so tracking negates it when it builds the search arrays.
+- **Representative descriptor** uses the lower median of each row of the distance table (as the original's `0.5 * (N - 1)` index).
+- **No LocalMapping yet, so keyframe insertion does the "process new keyframe" part inline** (`insertKeyFrame`): the keyframe observes its tracked map points, their descriptor / normal / distance range are updated, new points come from the stereo depth (close ones + at least 100, counting only new ones), then the covisibility is updated. No triangulation, fusion, culling or local BA: the map grows (V1_01_easy: 67 keyframes, 22297 points).
+- **The motion model searches the last frame**: its map points (point descriptor, level and angle of the last frame's keypoint) plus temporary points from its stereo depth (the original's `UpdateLastFrame` points, never stored in the map). This replaces `VoMap`.
+- **Local map**: K1 = keyframes observing a matched point (votes), reference = most votes (ties: the older keyframe; if no matched point is in the map, the previous reference alone); K2 = for each K1 keyframe the first of its 10 best covisible neighbors not in the local map yet; at most 80 keyframes. No spanning-tree parent / children yet. Points: once each, in serial order, without the ones matched already; frustum check = in front, distance in [0.8 min, 1.2 max]; the view angle (cos >= 0.5) and the image bounds are checked by `searchByProjection`.
+- **Local map search**: one fixed radius of 4 px at level 0 (the original uses 2.5 px for points seen almost head-on and 4 px otherwise), levels `predicted - 1 .. predicted + 1` (original: `predicted - 1 .. predicted`), ratio 0.8, no orientation check. A keypoint matched to a map point keeps it; a match to a temporary point is replaced. No visible / found counters yet (they serve culling).
+- **Tracking success** after the local map: >= 30 map point inliers (temporary points help the pose but do not count), as the original.
+- **Keyframe decision (single thread)**: local mapping is always idle and `minFrames` = 0, so the original's "enough time passed" conditions are always true; what remains is `(inliers < 0.75 * referenceMatches || (trackedClose < 100 && nonTrackedClose > 70)) && inliers > 15`, with `referenceMatches` = points of the reference keyframe seen by >= 3 keyframes (2 while the map has <= 2). Relocalization conditions are left out (no relocalization yet).
 
 ---
 
@@ -725,7 +744,7 @@ Known, deliberate differences (so that a diff against the original oracle is not
 - [ ] BoW gtests
 
 ### Phase 6
-- [ ] Generic `SlotMap<T>` container (generational IDs) + gtests
+- [x] Generic `SlotMap<T>` container (generational IDs) + gtests
 - [ ] Local BA benchmark
 - [ ] Multi-sequence ATE script
 

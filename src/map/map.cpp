@@ -1,0 +1,268 @@
+#include "map/map.hpp"
+
+#include <algorithm>
+#include <format>
+#include <map>
+
+namespace orb {
+
+std::vector<KeyFrameId> Map::bestCovisibleKeyFrames(KeyFrameId id, std::size_t n) const {
+  std::vector<KeyFrameId> out;
+  const KeyFrame* keyFrame = keyFrameArena.get(id);
+  if (keyFrame == nullptr) return out;
+  for (const CovisibilityEdge& edge : keyFrame->covisibility) {
+    if (out.size() >= n) break;
+    if (keyFrameArena.contains(edge.keyFrame)) out.push_back(edge.keyFrame);
+  }
+  return out;
+}
+
+KeyFrameId Map::addKeyFrame(KeyFrame keyFrame) {
+  keyFrame.serial = nextSerial++;
+  keyFrame.points.assign(keyFrame.keypoints.size(), MapPointId{});
+  keyFrame.covisibility.clear();
+  ++mapRevision;
+  return keyFrameArena.insert(std::move(keyFrame));
+}
+
+MapPointId Map::addMapPoint(const Eigen::Vector3d& positionW, KeyFrameId keyFrame, std::uint32_t keypoint) {
+  KeyFrame* observer = mutableKeyFrame(keyFrame);
+  if (observer == nullptr || keypoint >= observer->points.size() || observer->points[keypoint].valid()) return {};
+
+  MapPoint point;
+  point.serial = nextSerial++;
+  point.positionW = positionW;
+  point.observations.push_back({.keyFrame = keyFrame, .keypoint = keypoint});
+  point.referenceKeyFrame = keyFrame;
+  const MapPointId id = mapPointArena.insert(std::move(point));
+  observer->points[keypoint] = id;
+  updateMapPoint(id);  // also bumps the revision
+  return id;
+}
+
+bool Map::addObservation(MapPointId point, KeyFrameId keyFrame, std::uint32_t keypoint) {
+  MapPoint* target = mutableMapPoint(point);
+  KeyFrame* observer = mutableKeyFrame(keyFrame);
+  if (target == nullptr || observer == nullptr) return false;
+  if (keypoint >= observer->points.size() || observer->points[keypoint].valid()) return false;
+  if (std::ranges::any_of(target->observations, [&](const MapObservation& obs) { return obs.keyFrame == keyFrame; })) {
+    return false;
+  }
+  target->observations.push_back({.keyFrame = keyFrame, .keypoint = keypoint});
+  observer->points[keypoint] = point;
+  ++mapRevision;
+  return true;
+}
+
+bool Map::eraseObservation(MapPointId point, KeyFrameId keyFrame) {
+  MapPoint* target = mutableMapPoint(point);
+  if (target == nullptr) return false;
+  const auto it =
+      std::ranges::find_if(target->observations, [&](const MapObservation& obs) { return obs.keyFrame == keyFrame; });
+  if (it == target->observations.end()) return false;
+
+  if (KeyFrame* observer = mutableKeyFrame(keyFrame);
+      observer != nullptr && it->keypoint < observer->points.size() && observer->points[it->keypoint] == point) {
+    observer->points[it->keypoint] = MapPointId{};
+  }
+  target->observations.erase(it);
+  ++mapRevision;
+
+  if (target->observations.empty()) {
+    mapPointArena.erase(point);
+    return true;
+  }
+  if (target->referenceKeyFrame == keyFrame) {
+    // The oldest remaining observer (smallest serial) takes over.
+    const auto oldest = std::ranges::min_element(target->observations, {}, [this](const MapObservation& obs) {
+      const KeyFrame* observer = keyFrameArena.get(obs.keyFrame);
+      return observer != nullptr ? observer->serial : std::uint64_t{0};
+    });
+    target->referenceKeyFrame = oldest->keyFrame;
+  }
+  updateMapPoint(point);
+  return true;
+}
+
+bool Map::eraseMapPoint(MapPointId point) {
+  const MapPoint* target = mapPointArena.get(point);
+  if (target == nullptr) return false;
+  for (const MapObservation& obs : target->observations) {
+    KeyFrame* observer = mutableKeyFrame(obs.keyFrame);
+    if (observer != nullptr && obs.keypoint < observer->points.size() && observer->points[obs.keypoint] == point) {
+      observer->points[obs.keypoint] = MapPointId{};
+    }
+  }
+  mapPointArena.erase(point);
+  ++mapRevision;
+  return true;
+}
+
+bool Map::updateMapPoint(MapPointId point) {
+  MapPoint* target = mutableMapPoint(point);
+  if (target == nullptr) return false;
+
+  std::vector<const std::uint8_t*> descriptors;
+  std::vector<Eigen::Vector3d> centers;
+  descriptors.reserve(target->observations.size());
+  centers.reserve(target->observations.size());
+  for (const MapObservation& obs : target->observations) {
+    const KeyFrame* observer = keyFrameArena.get(obs.keyFrame);
+    if (observer == nullptr) continue;
+    centers.push_back(observer->cameraCenter());
+    if (std::cmp_less(obs.keypoint, observer->descriptors.rows)) {
+      descriptors.push_back(observer->descriptors.ptr<std::uint8_t>(static_cast<int>(obs.keypoint)));
+    }
+  }
+  if (!descriptors.empty()) {
+    const std::uint8_t* best = descriptors[representativeDescriptorIndex(descriptors)];
+    std::copy_n(best, kDescriptorBytes, target->descriptor.begin());
+  }
+  target->normal = meanViewingDirection(target->positionW, centers);
+
+  const KeyFrame* reference = keyFrameArena.get(target->referenceKeyFrame);
+  const auto refObs = std::ranges::find_if(
+      target->observations, [&](const MapObservation& obs) { return obs.keyFrame == target->referenceKeyFrame; });
+  if (reference != nullptr && refObs != target->observations.end() && refObs->keypoint < reference->keypoints.size()) {
+    const double distance = (target->positionW - reference->cameraCenter()).norm();
+    const DistanceRange range =
+        scaleInvariantDistances(distance, reference->keypoints[refObs->keypoint].octave, reference->scaleFactors);
+    target->minDistance = range.minDistance;
+    target->maxDistance = range.maxDistance;
+  }
+  ++mapRevision;
+  return true;
+}
+
+void Map::sortEdges(std::vector<CovisibilityEdge>& edges) {
+  std::ranges::sort(edges, [](const CovisibilityEdge& a, const CovisibilityEdge& b) {
+    return a.weight != b.weight ? a.weight > b.weight : a.serial < b.serial;
+  });
+}
+
+bool Map::updateCovisibility(KeyFrameId id) {
+  KeyFrame* keyFrame = mutableKeyFrame(id);
+  if (keyFrame == nullptr) return false;
+
+  // Shared points per other keyframe. std::map: ordered by ID, so the result does not depend on hashing.
+  std::map<KeyFrameId, int> counts;
+  for (const MapPointId pointId : keyFrame->points) {
+    const MapPoint* point = mapPointArena.get(pointId);
+    if (point == nullptr) continue;
+    for (const MapObservation& obs : point->observations) {
+      if (obs.keyFrame != id) ++counts[obs.keyFrame];
+    }
+  }
+  std::vector<CovisibilityEdge> edges;
+  for (const auto& [otherId, weight] : counts) {
+    if (const KeyFrame* other = keyFrameArena.get(otherId); other != nullptr) {
+      edges.push_back({.keyFrame = otherId, .serial = other->serial, .weight = weight});
+    }
+  }
+  sortEdges(edges);
+  // Keep the strong edges; a keyframe without any keeps the edge to its strongest neighbor.
+  const auto weak =
+      std::ranges::find_if(edges, [](const CovisibilityEdge& e) { return e.weight < kMinCovisibilityWeight; });
+  edges.erase(weak == edges.begin() && !edges.empty() ? edges.begin() + 1 : weak, edges.end());
+
+  // Mirror: drop the old edges to `id` in the old neighbors, then add the new ones.
+  for (const CovisibilityEdge& old : keyFrame->covisibility) {
+    if (KeyFrame* neighbor = mutableKeyFrame(old.keyFrame); neighbor != nullptr) {
+      std::erase_if(neighbor->covisibility, [&](const CovisibilityEdge& e) { return e.keyFrame == id; });
+    }
+  }
+  for (const CovisibilityEdge& edge : edges) {
+    KeyFrame* neighbor = mutableKeyFrame(edge.keyFrame);
+    if (neighbor == nullptr) continue;  // cannot happen: only live keyframes got an edge above
+    std::erase_if(neighbor->covisibility, [&](const CovisibilityEdge& e) { return e.keyFrame == id; });
+    neighbor->covisibility.push_back({.keyFrame = id, .serial = keyFrame->serial, .weight = edge.weight});
+    sortEdges(neighbor->covisibility);
+  }
+  keyFrame->covisibility = std::move(edges);
+  ++mapRevision;
+  return true;
+}
+
+void Map::clear() {
+  keyFrameArena.clear();
+  mapPointArena.clear();
+  ++mapRevision;
+}
+
+std::vector<std::string> Map::invariantViolations() const {
+  std::vector<std::string> out;
+  std::vector<std::uint64_t> serials;
+
+  keyFrameArena.forEach([&](KeyFrameId id, const KeyFrame& keyFrame) {
+    serials.push_back(keyFrame.serial);
+    if (keyFrame.serial == 0 || keyFrame.serial >= nextSerial) {
+      out.push_back(std::format("keyframe {}: serial {} was not issued by the map", id.index, keyFrame.serial));
+    }
+    if (keyFrame.points.size() != keyFrame.keypoints.size()) {
+      out.push_back(std::format("keyframe {}: {} point slots for {} keypoints", keyFrame.serial, keyFrame.points.size(),
+                                keyFrame.keypoints.size()));
+    }
+    for (std::size_t i = 0; i < keyFrame.points.size(); ++i) {
+      const MapPointId pointId = keyFrame.points[i];
+      if (!pointId.valid()) continue;
+      const MapPoint* point = mapPointArena.get(pointId);
+      if (point == nullptr) {
+        out.push_back(std::format("keyframe {} keypoint {}: stale map point ID", keyFrame.serial, i));
+      } else if (std::ranges::find(point->observations,
+                                   MapObservation{.keyFrame = id, .keypoint = static_cast<std::uint32_t>(i)}) ==
+                 point->observations.end()) {
+        out.push_back(std::format("keyframe {} keypoint {}: point {} has no matching observation", keyFrame.serial, i,
+                                  point->serial));
+      }
+    }
+    for (const CovisibilityEdge& edge : keyFrame.covisibility) {
+      const KeyFrame* neighbor = keyFrameArena.get(edge.keyFrame);
+      if (neighbor == nullptr) {
+        out.push_back(std::format("keyframe {}: covisibility edge to a stale keyframe", keyFrame.serial));
+      } else if (edge.keyFrame == id || edge.weight <= 0 || edge.serial != neighbor->serial) {
+        out.push_back(std::format("keyframe {}: malformed covisibility edge to {}", keyFrame.serial, neighbor->serial));
+      } else if (std::ranges::find(
+                     neighbor->covisibility,
+                     CovisibilityEdge{.keyFrame = id, .serial = keyFrame.serial, .weight = edge.weight}) ==
+                 neighbor->covisibility.end()) {
+        out.push_back(std::format("keyframe {}: covisibility edge to {} (weight {}) is not mirrored", keyFrame.serial,
+                                  neighbor->serial, edge.weight));
+      }
+    }
+  });
+
+  mapPointArena.forEach([&](MapPointId id, const MapPoint& point) {
+    serials.push_back(point.serial);
+    if (point.serial == 0 || point.serial >= nextSerial) {
+      out.push_back(std::format("point {}: serial {} was not issued by the map", id.index, point.serial));
+    }
+    if (point.observations.empty()) {
+      out.push_back(std::format("point {}: no observations", point.serial));
+    }
+    for (std::size_t i = 0; i < point.observations.size(); ++i) {
+      const MapObservation& obs = point.observations[i];
+      const KeyFrame* observer = keyFrameArena.get(obs.keyFrame);
+      if (observer == nullptr) {
+        out.push_back(std::format("point {}: observation from a stale keyframe", point.serial));
+      } else if (obs.keypoint >= observer->points.size() || observer->points[obs.keypoint] != id) {
+        out.push_back(std::format("point {}: keyframe {} keypoint {} does not point back", point.serial,
+                                  observer->serial, obs.keypoint));
+      }
+      for (std::size_t j = 0; j < i; ++j) {
+        if (point.observations[j].keyFrame == obs.keyFrame) {
+          out.push_back(std::format("point {}: two observations from one keyframe", point.serial));
+        }
+      }
+    }
+    if (std::ranges::none_of(point.observations,
+                             [&](const MapObservation& obs) { return obs.keyFrame == point.referenceKeyFrame; })) {
+      out.push_back(std::format("point {}: reference keyframe is not an observer", point.serial));
+    }
+  });
+
+  std::ranges::sort(serials);
+  if (std::ranges::adjacent_find(serials) != serials.end()) out.emplace_back("serials are not unique");
+  return out;
+}
+
+}  // namespace orb

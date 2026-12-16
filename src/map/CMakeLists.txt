@@ -1,7 +1,10 @@
-# orb_slam2_map: Frame (and later KeyFrame, MapPoint, Map). Uses features (keypoints, descriptors, stereo matching)
-# and core (camera model); poses are Sophus.
+# orb_slam2_map: Frame, KeyFrame, MapPoint and the Map (slot-map arenas, docs/architecture.md section 4). Uses features
+# (keypoints, descriptors, stereo matching) and core (camera model, SlotMap); poses are Sophus.
 add_library(orb_slam2_map STATIC
   frame.cpp
+  keyframe.cpp
+  map.cpp
+  map_point.cpp
 )
 add_library(orb_slam2::map ALIAS orb_slam2_map)
 target_include_directories(orb_slam2_map PUBLIC ${PROJECT_SOURCE_DIR}/src)

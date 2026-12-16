@@ -1,8 +1,7 @@
-# orb_slam2_tracking: visual odometry front end (VO map, motion model, tracker state machine). Builds the plain arrays
-# for the features and optim kernels from the frame and the map; no algorithm of its own beyond the glue.
+# orb_slam2_tracking: tracking front end (motion model, local map tracking, keyframe decision, tracker state machine).
+# Builds the plain arrays for the features and optim kernels from the frame and the map (read -> compute -> apply).
 add_library(orb_slam2_tracking STATIC
   tracker.cpp
-  vo_map.cpp
 )
 add_library(orb_slam2::tracking ALIAS orb_slam2_tracking)
 target_include_directories(orb_slam2_tracking PUBLIC ${PROJECT_SOURCE_DIR}/src)
