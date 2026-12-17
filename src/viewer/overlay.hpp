@@ -18,6 +18,9 @@ struct OverlayKeypoint final {
   float depth = -1.0F;   ///< Depth [m], -1 when there is no stereo match.
 };
 
+/// Stereo disparity `u - uRight` [px]; empty when the keypoint has no stereo match.
+[[nodiscard]] std::optional<float> keypointDisparity(const OverlayKeypoint& keypoint);
+
 struct OverlayPoint final {
   float u = 0.0F;
   float v = 0.0F;

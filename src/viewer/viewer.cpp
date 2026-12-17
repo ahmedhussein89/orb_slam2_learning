@@ -155,6 +155,27 @@ void drawImageOverlay(const glviz::ImageTransform& t, int pairWidth, const Track
       draw->AddCircle({t.toScreenX(k.u), t.toScreenY(k.v)}, 3.0F * dpi, toColor(depthColor(k.depth, maxDepth)));
     }
   }
+  if (controls.keypoints && ImGui::IsWindowHovered()) {
+    // Tooltip of the matched keypoint under the mouse: disparity and depth.
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const float reach = 6.0F * dpi;
+    float best = reach * reach;
+    const OverlayKeypoint* hovered = nullptr;
+    for (const OverlayKeypoint& k : overlay.keypoints) {
+      if (!keypointDisparity(k)) continue;
+      const float dx = t.toScreenX(k.u) - mouse.x;
+      const float dy = t.toScreenY(k.v) - mouse.y;
+      if (dx * dx + dy * dy <= best) {
+        best = dx * dx + dy * dy;
+        hovered = &k;
+      }
+    }
+    if (hovered != nullptr) {
+      ImGui::SetTooltip(
+          "%s",
+          std::format("disparity {:.1f} px\ndepth {:.2f} m", *keypointDisparity(*hovered), hovered->depth).c_str());
+    }
+  }
   if (controls.mapPoints) {
     for (const OverlayPoint& p : overlay.mapPoints) {
       draw->AddCircleFilled({t.toScreenX(p.u), t.toScreenY(p.v)}, 2.5F * dpi, toU32(theme::kProjectedPoint));

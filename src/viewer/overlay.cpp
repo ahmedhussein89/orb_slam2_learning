@@ -8,6 +8,11 @@
 
 namespace orb::viewer {
 
+std::optional<float> keypointDisparity(const OverlayKeypoint& keypoint) {
+  if (keypoint.uRight < 0.0F) return std::nullopt;
+  return keypoint.u - keypoint.uRight;
+}
+
 Rgb depthColor(float depth, float maxDepth) {
   if (depth <= 0.0F) return {255, 0, 0};
   const float t = maxDepth > 0.0F ? std::clamp(depth / maxDepth, 0.0F, 1.0F) : 1.0F;

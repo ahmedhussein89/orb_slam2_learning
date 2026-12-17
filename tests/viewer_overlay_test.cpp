@@ -15,6 +15,14 @@ TEST(ViewerOverlay, DepthColorEnds) {
   EXPECT_EQ(depthColor(400.0F, 40.0F), (Rgb{0, 0, 255}));  // clamped
 }
 
+TEST(ViewerOverlay, KeypointDisparity) {
+  EXPECT_FLOAT_EQ(keypointDisparity({.u = 100.0F, .v = 5.0F, .uRight = 92.5F, .depth = 3.0F}).value(), 7.5F);
+  EXPECT_FALSE(keypointDisparity({.u = 100.0F, .v = 5.0F}).has_value());  // no match
+  const auto zero = keypointDisparity({.u = 50.0F, .v = 5.0F, .uRight = 50.0F, .depth = 99.0F});
+  ASSERT_TRUE(zero.has_value());
+  EXPECT_FLOAT_EQ(*zero, 0.0F);
+}
+
 TEST(ViewerOverlay, DepthColorScalesWithTheLimit) {
   // The viewer passes 2 x thDepth (70 m on EuRoC): the close/far limit lands in the middle of the colour ramp.
   const Rgb mid = depthColor(35.0F, 70.0F);
