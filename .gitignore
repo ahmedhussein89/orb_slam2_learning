@@ -14,3 +14,9 @@ compile_commands.json
 
 # ImGui layout written by the viewer when run from the source tree
 imgui.ini
+
+# Claude Code agent worktrees (stale full-source copies)
+/.claude/worktrees/
+
+# Per-user Claude Code settings
+/.claude/settings.local.json

@@ -47,6 +47,7 @@ ctest --preset msvc-debug
 - Include project headers relative to `src/`: `#include "core/version.hpp"`. Namespace is `orb`.
 - Format with clang-format (`.clang-format`: Google-based, 120 columns, 2 spaces). Format touched files before finishing.
 - A `.clang-tidy` exists (written separately). Keep new code clean under it and do not edit it unless asked.
+- Naming is camelCase for new code, enforced by `readability-identifier-naming`: functions, methods, variables, parameters, members, constants and enum constants are `camelBack`; classes, structs, enums, type aliases and template parameters are `CamelCase`. No snake_case.
 - Module layout follows roadmap section 5: `core`, `features`, `bow`, `map`, `optim`, `tracking`, `mapping`, `loop`, `io`, `viewer`; `apps/stereo_euroc`; `tools/eval`.
 - Poses use Sophus (`SE3d`, `Sim3d`), not `cv::Mat`. The viewer reads thread-safe snapshots and never touches live map objects; SLAM must build with the viewer off.
 - Map memory model: `KeyFrame`/`MapPoint` live in slot-map arenas owned by `Map` and are referenced by generational IDs, never by raw or shared pointers. Use the creation `serial` (not the slot ID) for ordering and markers. Map changes follow read → compute → apply under one `std::shared_mutex`. `optim` must not depend on `map`. Algorithms are pure functions over plain structs; no inheritance hierarchies.
@@ -86,3 +87,12 @@ ctest --preset msvc-debug
 2. Log per-frame data with spdlog (keypoint count, stereo matches, tracked points, pose).
 3. Unit-test each block on synthetic data before running a full sequence.
 4. Cross-check against ORB-SLAM3 / stella_vslam source, or a patched original built in WSL2, when behavior is unclear.
+
+## Agent workflow
+
+- Done means `tools/dev/check.sh <preset>` passes (default `gcc-debug`). Use `build.sh`, `test.sh`, `lint_changed.sh` in `tools/dev/` for partial checks. Lint needs a configured clang-* build dir (it uses the one whose `compile_commands.json` covers the changed files).
+- Never paste full build or tidy logs. The scripts write full logs to `build/<preset>/last_*.log`; read only the tail or the failing lines.
+- Don't grep `build/` or `.claude/worktrees/`. Read only the roadmap phase you need.
+- Agents (`.claude/agents/`): `slam-reviewer` for the user's [YOU] code (review only), `infra-dev` for [AGENT] tasks, `lint-fixer` for warnings and lint.
+- Before fanning out subagents, run `check.sh` once and pass its summary in the prompt. No subagent for work under ~5 tool calls. At most 3 in parallel.
+- A PostToolUse hook (`tools/dev/format_hook.sh`) runs clang-format on C++ files after each edit.
