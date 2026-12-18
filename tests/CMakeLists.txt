@@ -13,6 +13,7 @@ add_executable(orb_slam2_tests
   projection_matching_test.cpp
   quadtree_test.cpp
   rbrief_test.cpp
+  session_file_test.cpp
   slot_map_test.cpp
   core_test.cpp
   io_test.cpp

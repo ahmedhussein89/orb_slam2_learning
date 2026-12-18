@@ -4,6 +4,7 @@ add_library(orb_slam2_io STATIC
   depth_overlay.cpp
   euroc_groundtruth.cpp
   euroc_loader.cpp
+  session_file.cpp
   stereo_rectifier.cpp
   tum_writer.cpp
 )
