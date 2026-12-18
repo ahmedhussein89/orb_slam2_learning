@@ -205,7 +205,7 @@ TEST(EurocGroundTruth, AteAgreesWithAtePy) {
          .pose = SE3d(Eigen::Quaterniond(v[6], v[3], v[4], v[5]).normalized(), Eigen::Vector3d(v[0], v[1], v[2]))});
   }
   ASSERT_EQ(est.size(), 12U);
-  const SE3d tBs(Eigen::Matrix4d{{0, -1, 0, 0.1}, {1, 0, 0, -0.02}, {0, 0, 1, 0.01}, {0, 0, 0, 1}});
+  const SE3d tBs = rotZ(std::numbers::pi / 2, {0.1, -0.02, 0.01});
   const auto ate = computeAte(est, *gt, tBs);
   ASSERT_TRUE(ate.has_value());
   const AteResult result = ate.value_or(AteResult{});
