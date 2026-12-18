@@ -419,7 +419,7 @@ KeyFrameId insertKeyFrame(Map& map, const Frame& frame, const Sophus::SE3d& tcw,
 TrackingResult Tracker::track(const Frame& frame) {
   ++frameSerial;
   const TrackingResult result =
-      trackerState == TrackingState::notInitialized ? initialize(frame) : trackExisting(frame);
+      (TrackingState::notInitialized == trackerState) ? initialize(frame) : trackExisting(frame);
 
   if (spdlog::should_log(spdlog::level::debug)) {
     const auto nStereo = std::ranges::count_if(frame.depth, [](float depth) { return depth > 0.0F; });
@@ -459,7 +459,7 @@ TrackingResult Tracker::initialize(const Frame& frame) {
 }
 
 TrackingResult Tracker::trackExisting(const Frame& frame) {
-  const bool wasOk = trackerState == TrackingState::ok;
+  const bool wasOk = TrackingState::ok == trackerState;
 
   // Read: the last frame's points. Compute: motion model, else the wide search around the last pose.
   const SearchPoints lastPoints = sharedMap.read([&](const Map& map) {

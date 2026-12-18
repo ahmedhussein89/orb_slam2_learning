@@ -1,6 +1,8 @@
 #include "map/frame.hpp"
 
 #include <cassert>
+#include <cstddef>
+#include <iterator>
 #include <utility>
 
 namespace orb {
@@ -12,11 +14,11 @@ std::vector<std::uint32_t> featuresInArea(const Frame& frame, float xPx, float y
 
 std::optional<Eigen::Vector3d> unprojectKeypoint(const Frame& frame, std::size_t index) {
   assert(index < frame.keypoints.size());
-  const float depthZ = frame.depth[index];
+  const float depthZ = *std::next(frame.depth.cbegin(), static_cast<std::ptrdiff_t>(index));
   if (depthZ <= 0.0F) {
     return std::nullopt;
   }
-  const cv::Point2f& point = frame.keypoints[index].pt;
+  const cv::Point2f& point = std::next(frame.keypoints.cbegin(), static_cast<std::ptrdiff_t>(index))->pt;
   return frame.camera.unproject(static_cast<double>(point.x), static_cast<double>(point.y),
                                 static_cast<double>(depthZ));
 }
@@ -37,12 +39,14 @@ Frame buildFrame(const cv::Mat& left, const cv::Mat& right, std::int64_t timesta
   extractor.extract(leftPyramid, frame.keypoints, frame.descriptors);
   extractor.extract(rightPyramid, frame.keypointsRight, frame.descriptorsRight);
 
+  // clang-format off
   StereoMatches matches = computeStereoMatches(
-      {.keypoints = frame.keypoints, .descriptors = frame.descriptors, .pyramid = leftPyramid},
+       {.keypoints = frame.keypoints,      .descriptors = frame.descriptors,      .pyramid = leftPyramid},
       {.keypoints = frame.keypointsRight, .descriptors = frame.descriptorsRight, .pyramid = rightPyramid},
       frame.scaleFactors, camera, params.stereo);
   frame.uRight = std::move(matches.uRight);
-  frame.depth = std::move(matches.depth);
+  frame.depth  = std::move(matches.depth);
+  // clang-format on
 
   frame.grid = buildKeypointGrid(
       frame.keypoints,
