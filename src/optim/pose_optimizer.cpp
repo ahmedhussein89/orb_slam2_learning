@@ -64,7 +64,7 @@ PoseResult optimizePose(const Sophus::SE3d& initialTcw, std::span<const PoseObse
                         const PoseOptimizerParams& params) {
   PoseResult result;
   result.tcw = initialTcw;
-  result.isInlier.assign(obs.size(), false);
+  result.isInlier = std::vector<bool>(obs.size(), false);
   if (obs.size() < kMinObservations) return result;
 
   // Every observation takes part in the first round; later rounds skip the ones classified as outliers.
