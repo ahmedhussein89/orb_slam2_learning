@@ -241,9 +241,9 @@ std::vector<std::string> Map::invariantViolations() const {
       const MapPoint* point = mapPointArena.get(pointId);
       if (point == nullptr) {
         out.push_back(std::format("keyframe {} keypoint {}: stale map point ID", keyFrame.serial, i));
-      } else if (std::ranges::find(point->observations,
-                                   MapObservation{.keyFrame = handle, .keypoint = static_cast<std::uint32_t>(i)}) ==
-                 point->observations.end()) {
+      } else if (std::ranges::find_if(point->observations, [&](const MapObservation& obs) {
+                   return obs == MapObservation{.keyFrame = handle, .keypoint = static_cast<std::uint32_t>(i)};
+                 }) == point->observations.end()) {
         out.push_back(std::format("keyframe {} keypoint {}: point {} has no matching observation", keyFrame.serial, i,
                                   point->serial));
       }
