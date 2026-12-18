@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" width="1000" height="540" role="img" aria-labelledby="sm-t sm-d">
+  <title id="sm-t">Tracking state machine</title>
+  <desc id="sm-d">Three states of the Tracker: notInitialized, ok and lost. notInitialized goes to ok when the map is initialized, ok goes to lost when tracking fails, lost goes back to ok when tracking succeeds, and lost goes to notInitialized when it has been lost for more than maxLostFrames frames and the map is dropped.</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#374151"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #111827; }
+    .title { font-size: 20px; font-weight: bold; }
+    .state { font-size: 16px; font-weight: bold; text-anchor: middle; }
+    .sub { font-size: 11px; text-anchor: middle; fill: #4b5563; }
+    .lbl { font-size: 12px; text-anchor: middle; }
+    .edge { fill: none; stroke: #374151; stroke-width: 2; }
+  </style>
+  <rect width="1000" height="540" fill="#ffffff"/>
+  <text x="500" y="32" class="title" text-anchor="middle">Tracking state machine (TrackingState)</text>
+
+  <!-- states -->
+  <circle cx="160" cy="250" r="70" fill="#e5e7eb" stroke="#374151" stroke-width="2"/>
+  <text x="160" y="248" class="state">notInitialized</text>
+  <text x="160" y="268" class="sub">no map yet</text>
+
+  <circle cx="500" cy="250" r="70" fill="#d1fae5" stroke="#047857" stroke-width="2"/>
+  <text x="500" y="248" class="state">ok</text>
+  <text x="500" y="268" class="sub">pose tracked</text>
+
+  <circle cx="840" cy="250" r="70" fill="#fee2e2" stroke="#b91c1c" stroke-width="2"/>
+  <text x="840" y="248" class="state">lost</text>
+  <text x="840" y="268" class="sub">last good pose kept</text>
+
+  <!-- start -->
+  <circle cx="35" cy="250" r="7" fill="#374151"/>
+  <path class="edge" d="M42,250 L88,250" marker-end="url(#arr)"/>
+
+  <!-- notInitialized -> ok -->
+  <path class="edge" d="M230,250 L430,250" marker-end="url(#arr)"/>
+  <text x="330" y="226" class="lbl">initialize():</text>
+  <text x="330" y="242" class="lbl">keyframe created</text>
+
+  <!-- ok -> lost -->
+  <path class="edge" d="M565,225 L775,225" marker-end="url(#arr)"/>
+  <text x="670" y="195" class="lbl">motion model, last pose and</text>
+  <text x="670" y="211" class="lbl">local map all fail (lostFrames = 1)</text>
+
+  <!-- lost -> ok -->
+  <path class="edge" d="M775,275 L565,275" marker-end="url(#arr)"/>
+  <text x="670" y="298" class="lbl">last pose + local map succeed</text>
+  <text x="670" y="314" class="lbl">(lostFrames = 0)</text>
+
+  <!-- self loops -->
+  <path class="edge" d="M120,193 C90,100 230,100 200,193" marker-end="url(#arr)"/>
+  <text x="160" y="96" class="lbl">initialization fails</text>
+  <text x="160" y="112" class="lbl">(too few stereo points)</text>
+
+  <path class="edge" d="M460,193 C430,100 570,100 540,193" marker-end="url(#arr)"/>
+  <text x="500" y="96" class="lbl">frame tracked</text>
+  <text x="500" y="112" class="lbl">(keyframe if needed)</text>
+
+  <path class="edge" d="M800,193 C770,100 910,100 880,193" marker-end="url(#arr)"/>
+  <text x="840" y="96" class="lbl">tracking fails, lostFrames</text>
+  <text x="840" y="112" class="lbl">&#8804; maxLostFrames</text>
+
+  <!-- lost -> notInitialized -->
+  <path class="edge" d="M840,320 C840,520 160,520 160,320" marker-end="url(#arr)"/>
+  <text x="500" y="436" class="lbl">lostFrames &gt; maxLostFrames:</text>
+  <text x="500" y="452" class="lbl">map.clear(), then initialize() runs on the same frame</text>
+</svg>
