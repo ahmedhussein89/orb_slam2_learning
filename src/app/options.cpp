@@ -2,6 +2,8 @@
 
 #include <CLI/CLI.hpp>
 
+#include <iostream>
+
 namespace orb::app {
 
 std::expected<Options, int> parseOptions(std::span<char* const> args) {
@@ -9,10 +11,8 @@ std::expected<Options, int> parseOptions(std::span<char* const> args) {
   Options options;
 
   app.add_option("-s,--settings", options.settingsPath, "ORB-SLAM2 settings file (EuRoC.yaml)")
-      ->required()
       ->check(CLI::ExistingFile);
   app.add_option("-d,--sequence", options.sequenceDir, "EuRoC sequence directory (contains mav0/)")
-      ->required()
       ->check(CLI::ExistingDirectory);
   app.add_option("-o,--output", options.outputDir,
                  "Save side-by-side rectified pairs with row lines into this directory");
@@ -24,6 +24,12 @@ std::expected<Options, int> parseOptions(std::span<char* const> args) {
   app.add_option("--trajectory", options.trajectoryPath,
                  "TUM trajectory written by --track: cam0 pose T_wc per tracked frame (cam0 frame, not the IMU body "
                  "frame: convert with T_BS before evo, see tools/eval)");
+  app.add_option("--session", options.sessionPath,
+                 "Session file written by --track (per-frame pose, state, counts); empty = not written");
+  app.add_option("--replay", options.replayPath,
+                 "Replay a session file: no feature extraction, tracking or mapping; writes --trajectory (and feeds "
+                 "--show). --settings and --sequence are not needed")
+      ->check(CLI::ExistingFile);
   app.add_option("--max-frames", options.maxFrames, "Stop after this many frames (0 = all)");
   app.add_option("--save-every", options.saveEvery, "Save every N-th pair to --output and --dump-depth")
       ->check(CLI::PositiveNumber);
@@ -43,6 +49,10 @@ std::expected<Options, int> parseOptions(std::span<char* const> args) {
     app.parse(argc, argv);
   } catch (const CLI::ParseError& expection) {
     return std::unexpected(app.exit(expection));
+  }
+  if (options.replayPath.empty() && (options.settingsPath.empty() || options.sequenceDir.empty())) {
+    std::cerr << "--settings and --sequence are required unless --replay is given\n";
+    return std::unexpected(1);
   }
   return options;
 }

@@ -5,6 +5,7 @@
 #include "core/playback_gate.hpp"
 #include "io/euroc_groundtruth.hpp"
 #include "io/euroc_loader.hpp"
+#include "io/session_file.hpp"
 #include "map/frame.hpp"
 #include "map/map.hpp"
 #include "tracking/tracker.hpp"
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -67,6 +69,11 @@ class ShowSession final {
   /// Runs the window until the user quits.
   /// @param gate Playback gate the window controls (Step / Play) and the worker waits on.
   void runWindow(PlaybackGate& gate);
+
+  /// Replays recorded frames in the window, with no SLAM and no worker: the Playback panel seeks in them (also
+  /// backwards) and the panels show the recorded numbers up to the current frame. Returns when the user quits.
+  /// @pre Called instead of `runWindow`; at least one record.
+  void runReplay(std::span<const SessionRecord> records);
 
   // ---- Worker thread ----
 

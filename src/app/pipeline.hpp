@@ -7,6 +7,7 @@
 #include "core/playback_gate.hpp"
 #include "features/orb_extractor.hpp"
 #include "io/euroc_loader.hpp"
+#include "io/session_file.hpp"
 #include "io/stereo_rectifier.hpp"
 #include "io/tum_writer.hpp"
 #include "map/frame.hpp"
@@ -82,6 +83,7 @@ class Pipeline final {
   // Tracking (--track): one tracker for the whole sequence; poses are collected and written at the end.
   Tracker tracker;
   std::vector<TimedPose> trajectory;
+  std::vector<SessionRecord> session;  // one record per tracked frame, written by finish()
   std::size_t nLost = 0;
   double buildMs = 0.0;  // buildFrame: features + stereo matching
   double trackMs = 0.0;  // Tracker::track only

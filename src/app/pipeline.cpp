@@ -3,6 +3,7 @@
 #include "app/frame_stats.hpp"
 #include "core/config.hpp"
 #include "io/depth_overlay.hpp"
+#include "io/session_file.hpp"
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -10,8 +11,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <string_view>
 #include <system_error>
 #include <thread>
@@ -153,21 +156,22 @@ std::expected<Setup, std::string> loadSetup(const Options& opts) {
 }
 
 std::expected<void, std::string> Pipeline::processFrame(std::size_t frameIndex) {
-  const orb::StereoPairPaths& paths = setup.pairs[frameIndex];
+  assert(frameIndex < setup.nFrames);
+  const orb::StereoPairPaths& stereoPaths = *std::next(setup.pairs.cbegin(), static_cast<std::ptrdiff_t>(frameIndex));
 
-  const auto images = orb::load_stereo_images(paths);
-  if (!images) {
-    return std::unexpected(images.error().message);
+  const auto stereoImages = orb::load_stereo_images(stereoPaths);
+  if (!stereoImages) {
+    return std::unexpected(stereoImages.error().message);
   }
 
-  const auto rectified = rectify(frameIndex, paths.timestamp_ns, *images);
-  if (!rectified) {
-    return std::unexpected(rectified.error());
+  const auto rectifiedImages = rectify(frameIndex, stereoPaths.timestamp_ns, *stereoImages);
+  if (!rectifiedImages) {
+    return std::unexpected(rectifiedImages.error());
   }
 
   const bool saveThisFrame = frameIndex % opts.saveEvery == 0;
   if (!opts.outputDir.empty() && saveThisFrame) {
-    const auto saved = saveCheckImage(opts.outputDir, paths.timestamp_ns, *rectified, opts.lineStep);
+    const auto saved = saveCheckImage(opts.outputDir, stereoPaths.timestamp_ns, *rectifiedImages, opts.lineStep);
     if (!saved) {
       return std::unexpected(saved.error());
     }
@@ -176,13 +180,13 @@ std::expected<void, std::string> Pipeline::processFrame(std::size_t frameIndex) 
 
   const bool dumpDepth = !opts.depthDir.empty() && saveThisFrame;
   if (dumpDepth || opts.track) {
-    if (auto analyzed = analyze(frameIndex, paths.timestamp_ns, *rectified, dumpDepth); !analyzed) {
+    if (auto analyzed = analyze(frameIndex, stereoPaths.timestamp_ns, *rectifiedImages, dumpDepth); !analyzed) {
       return analyzed;
     }
   }
 
   if (show != nullptr) {
-    show->publish(*images, *rectified, frameIndex, setup.nFrames, paths.timestamp_ns);
+    show->publish(*stereoImages, *rectifiedImages, frameIndex, setup.nFrames, stereoPaths.timestamp_ns);
   }
   return {};
 }
@@ -199,6 +203,12 @@ std::expected<void, std::string> Pipeline::finish() const {
                trajectory.size(), processed, nLost, buildMs * perFrame, trackMs * perFrame);
   if (const auto written = orb::write_tum_trajectory(opts.trajectoryPath, trajectory); !written) {
     return std::unexpected(written.error().message);
+  }
+  if (!opts.sessionPath.empty()) {
+    if (const auto saved = orb::writeSession(opts.sessionPath, session); !saved) {
+      return std::unexpected(saved.error().message);
+    }
+    spdlog::info("session written to {}", opts.sessionPath.string());
   }
   spdlog::info("trajectory written to {}", opts.trajectoryPath.string());
   return {};
@@ -246,6 +256,16 @@ void Pipeline::track(std::size_t frameIndex, std::int64_t timestampNs, const Fra
   const orb::TrackingResult result = tracker.track(frame);
   const double frameTrackMs = elapsedMs(trackStart);
   trackMs += frameTrackMs;
+  session.push_back({.timestampNs = timestampNs,
+                     .state = static_cast<orb::SessionState>(result.state),
+                     .tWc = result.tcw.inverse(),
+                     .numKeypoints = static_cast<std::int32_t>(frame.keypoints.size()),
+                     .numStereoMatches = static_cast<std::int32_t>(countStereoMatches(frame)),
+                     .numMatches = result.numMatches,
+                     .numInliers = result.numInliers,
+                     .keyFrameInserted = result.keyFrameInserted,
+                     .buildMs = frameBuildMs,
+                     .trackMs = frameTrackMs});
   if (result.state == orb::TrackingState::ok) {
     // The trajectory is T_wc (camera center and orientation in the world), as evo expects.
     trajectory.push_back({.timestamp_ns = timestampNs, .pose = result.tcw.inverse()});
@@ -264,8 +284,8 @@ void Pipeline::track(std::size_t frameIndex, std::int64_t timestampNs, const Fra
 }
 
 bool runPlain(Pipeline& pipeline) {
-  for (std::size_t i = 0; i < pipeline.setup.nFrames; ++i) {
-    if (const auto done = pipeline.processFrame(i); !done) {
+  for (std::size_t index = 0; index < pipeline.setup.nFrames; ++index) {
+    if (const auto done = pipeline.processFrame(index); !done) {
       spdlog::error("{}", done.error());
       return false;
     }
@@ -281,13 +301,13 @@ bool runShown(Pipeline& pipeline, ShowSession& session) {
   bool failed = false;                             // written by the worker, read after join()
   std::jthread worker([&](const std::stop_token& stop) {
     const std::size_t nFrames = pipeline.setup.nFrames;
-    for (std::size_t i = 0; i < nFrames && !stop.stop_requested(); ++i) {
-      if (const auto done = pipeline.processFrame(i); !done) {
+    for (std::size_t index = 0; index < nFrames && !stop.stop_requested(); ++index) {
+      if (const auto done = pipeline.processFrame(index); !done) {
         spdlog::error("{}", done.error());
         failed = true;
         break;
       }
-      if (i + 1 < nFrames && !gate.waitForNext(stop)) {
+      if (index + 1 < nFrames && !gate.waitForNext(stop)) {
         break;
       }
     }

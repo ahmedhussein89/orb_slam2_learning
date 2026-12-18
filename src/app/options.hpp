@@ -28,6 +28,8 @@ struct Options final {
   bool show = false;
   bool autoplay = false;  ///< --show: start playing without pressing P.
   bool track = false;
+  std::filesystem::path sessionPath{"last_session.txt"};  ///< Session file written by --track (empty = off).
+  std::filesystem::path replayPath;  ///< --replay: session file to replay; no SLAM computation. Empty = normal run.
 };
 
 /// Parses the command line. On `--help` or a bad flag the error is the exit code to return (0 for `--help`).

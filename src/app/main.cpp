@@ -1,5 +1,6 @@
 #include "app/options.hpp"
 #include "app/pipeline.hpp"
+#include "app/replay.hpp"
 #include "app/show_session.hpp"
 #include "core/sensor_config.hpp"
 #include "io/euroc_groundtruth.hpp"
@@ -52,7 +53,7 @@ void loadGroundTruth(const std::filesystem::path& sequenceDir, ShowSession& view
   }
   std::unique_ptr<ShowSession> session = std::move(*opened);
   spdlog::info("viewer: OpenGL {}", session->glVersion());
-  if (opts.track) {
+  if (opts.track || !opts.replayPath.empty()) {
     loadGroundTruth(opts.sequenceDir, *session);
   }
   return session;
@@ -66,6 +67,23 @@ void loadGroundTruth(const std::filesystem::path& sequenceDir, ShowSession& view
   }
   if (opts.verbose) {
     spdlog::set_level(spdlog::level::debug);
+  }
+
+  if (!opts.replayPath.empty()) {  // no Setup, no Pipeline: nothing is computed
+    std::unique_ptr<ShowSession> replayWindow;
+    if (opts.show) {
+      auto opened = openShowSession(opts);
+      if (!opened) {
+        spdlog::error("{}", opened.error());
+        return EXIT_FAILURE;
+      }
+      replayWindow = std::move(*opened);
+    }
+    if (const auto replayed = orb::app::replaySession(opts, replayWindow.get()); !replayed) {
+      spdlog::error("{}", replayed.error());
+      return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
   }
 
   const auto setup = loadSetup(opts);

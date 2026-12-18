@@ -160,6 +160,38 @@ void ShowSession::setGroundTruth(std::vector<GroundTruthSample> groundTruth, con
 
 void ShowSession::runWindow(PlaybackGate& gate) { impl->viewer->run(gate, impl->frames, impl->poses, impl->stats); }
 
+void ShowSession::runReplay(std::span<const SessionRecord> records) {
+  std::vector<orb::viewer::ReplayFrame> frames;
+  frames.reserve(records.size());
+  int lost = 0;
+  for (std::size_t i = 0; i < records.size(); ++i) {
+    const SessionRecord& rec = records[i];
+    const bool tracked = rec.state == SessionState::ok;
+    if (!tracked) {
+      ++lost;
+    }
+    orb::viewer::ReplayFrame frame;
+    frame.stats = {.frameIndex = i,
+                   .timestampNs = rec.timestampNs,
+                   .status = Impl::trackStatus(static_cast<orb::TrackingState>(rec.state)),
+                   .lostCount = lost,
+                   .keypoints = rec.numKeypoints,
+                   .stereoMatches = rec.numStereoMatches,
+                   .mapMatches = rec.numMatches,
+                   .inliers = rec.numInliers,
+                   .buildMs = rec.buildMs,
+                   .trackMs = rec.trackMs};
+    frame.keyFrame = rec.keyFrameInserted;
+    frame.tracked = tracked;
+    if (tracked) {
+      frame.pose = rec.tWc;
+    }
+    frames.push_back(std::move(frame));
+  }
+  orb::viewer::ReplaySource source(std::move(frames));
+  impl->viewer->runReplay(source);
+}
+
 void ShowSession::addEstimatedPose(std::int64_t timestampNs, const Sophus::SE3d& tWC) {
   impl->poses.push({.timestampNs = timestampNs, .pose = tWC});
 }
@@ -193,6 +225,7 @@ std::string ShowSession::glVersion() const { return {}; }
 void ShowSession::setGroundTruth([[maybe_unused]] std::vector<GroundTruthSample> groundTruth,
                                  [[maybe_unused]] const Sophus::SE3d& tBS) {}
 void ShowSession::runWindow([[maybe_unused]] PlaybackGate& gate) {}
+void ShowSession::runReplay([[maybe_unused]] std::span<const SessionRecord> records) {}
 void ShowSession::addEstimatedPose([[maybe_unused]] std::int64_t timestampNs,
                                    [[maybe_unused]] const Sophus::SE3d& tWC) {}
 void ShowSession::publish([[maybe_unused]] const StereoImages& raw, [[maybe_unused]] const StereoImages& rectified,

@@ -3,6 +3,7 @@ add_executable(stereo_euroc
   main.cpp
   options.cpp
   pipeline.cpp
+  replay.cpp
   show_session.cpp
 )
 
