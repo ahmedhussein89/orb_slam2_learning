@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <format>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -782,6 +783,49 @@ StatusBarInput makeStatusInput(const StatusModel& status, const ViewerFrame* fra
   return in;
 }
 
+/// Replay: brings the trajectory, the plot history and the event log to the state after frame `replay.index()` and
+/// returns the frame to show (no images, only the recorded numbers). One step forward feeds that frame only; any
+/// other jump (backwards, seek) rebuilds from frame 0 out of the recorded data.
+std::shared_ptr<const ViewerFrame> showReplayFrame(const ReplaySource& replay, std::optional<std::size_t> shown,
+                                                   TrajectoryView& trajectory, StatsHistory& history,
+                                                   StatusModel& status) {
+  const std::size_t target = replay.index();
+  std::size_t first = 0;
+  if (shown && *shown + 1 == target) {
+    first = target;
+  } else {
+    trajectory.clearEstimate();
+    history = StatsHistory();
+    status = StatusModel();
+  }
+  for (std::size_t i = first; i <= target; ++i) {
+    const ReplayFrame& recorded = replay.at(i);
+    history.add(recorded.stats);
+    status.feed(recorded.stats);
+    if (recorded.tracked) trajectory.addEstimatedPose(recorded.stats.timestampNs, recorded.pose);
+  }
+  const ReplayFrame& now = replay.at(target);
+  const FrameStats& s = now.stats;
+  auto frame = std::make_shared<ViewerFrame>();
+  frame->index = target;
+  frame->count = replay.count();
+  frame->timestampNs = s.timestampNs;
+  TrackingOverlay overlay;
+  std::string state = s.status == TrackStatus::ok ? "ok" : (s.status == TrackStatus::lost ? "lost" : "not initialized");
+  if (now.keyFrame) state += ", keyframe inserted";
+  overlay.stats = {.state = std::move(state),
+                   .keypointsLeft = s.keypoints,
+                   .stereoMatches = s.stereoMatches,
+                   .numMatches = s.mapMatches,
+                   .numInliers = s.inliers,
+                   .buildMs = s.buildMs,
+                   .trackMs = s.trackMs,
+                   .lostCount = s.lostCount};
+  frame->overlay = std::move(overlay);
+  status.log.noteFrame(s.frameIndex, s.timestampNs);
+  return frame;
+}
+
 /// Window loop (main thread). Space: step, P: play/pause, F1 or ?: help, Esc: close the help or quit; closing the
 /// window also quits. The keys are ignored while a widget wants the keyboard (a focused slider or text field) and
 /// ignore key repeat. While paused and with nothing new to show, the loop sleeps until an event instead of spinning.
@@ -789,14 +833,18 @@ void runWindow(glviz::Window& window, glviz::Texture& before, glviz::Texture& af
                MapCloud& cloud, OrbitCamera& camera, ViewerControls& controls, TrajectoryView& trajectory,
                StatsHistory& history, StatusModel& status, bool buildLayout, PlaybackGate& gate,
                const SnapshotBuffer<ViewerFrame>& frames, EventQueue<EstimatedPose>& poses,
-               EventQueue<FrameStats>& stats, const SnapshotBuffer<MapSnapshot>* mapSource) {
-  std::shared_ptr<const ViewerFrame> current;  // the immutable frame on screen; its textures were uploaded here
+               EventQueue<FrameStats>& stats, const SnapshotBuffer<MapSnapshot>* mapSource, ReplaySource* replay) {
+  std::shared_ptr<const ViewerFrame> current;
+  std::optional<std::size_t> replayShown;  // replay: the frame the panels were built for  // the immutable frame on
+                                           // screen; its textures were uploaded here
   bool firstFrame = true;
   bool layoutPending = buildLayout;
   UiScaler scaler;
   const ForeignWindows foreignWindows;
   for (;;) {
-    const bool idle = !gate.state().playing && frames.version() == (current ? current->version : 0) && !firstFrame;
+    const bool idle = replay != nullptr ? !replay->playing() && replayShown == replay->index() && !firstFrame
+                                        : !gate.state().playing &&
+                                              frames.version() == (current ? current->version : 0) && !firstFrame;
     if (!window.beginFrame(idle)) break;
     firstFrame = false;
     bool quit = false;
@@ -806,12 +854,20 @@ void runWindow(glviz::Window& window, glviz::Texture& before, glviz::Texture& af
       layoutPending = false;
     }
 
+    if (replay != nullptr) {
+      replay->advance(static_cast<double>(ImGui::GetIO().DeltaTime));
+      if (!replay->empty() && replayShown != replay->index()) {
+        current = showReplayFrame(*replay, replayShown, trajectory, history, status);
+        replayShown = replay->index();
+      }
+    }
     for (const FrameStats& f : stats.drain()) {  // drained once: the plots and the status bar share the data
       history.add(f);
       status.feed(f);
     }
     for (const EstimatedPose& p : poses.drain()) trajectory.addEstimatedPose(p.timestampNs, p.pose);
-    if (auto latest = frames.latest(); latest && (!current || latest->version != current->version)) {
+    if (auto latest = replay == nullptr ? frames.latest() : nullptr;
+        latest && (!current || latest->version != current->version)) {
       current = std::move(latest);
       status.log.noteFrame(current->index, current->timestampNs);
       upload(before, current->before.view());
@@ -828,8 +884,18 @@ void runWindow(glviz::Window& window, glviz::Texture& before, glviz::Texture& af
     drawStatusBar(statusInput);
 
     if (!ImGui::GetIO().WantCaptureKeyboard) {
-      if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) gate.step();
-      if (ImGui::IsKeyPressed(ImGuiKey_P, false)) gate.toggle();
+      if (replay != nullptr) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Space, false) || ImGui::IsKeyPressed(ImGuiKey_RightArrow, true)) {
+          replay->step(1);
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true)) replay->step(-1);
+        if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) replay->seek(0);
+        if (ImGui::IsKeyPressed(ImGuiKey_End, false)) replay->seek(replay->count());
+        if (ImGui::IsKeyPressed(ImGuiKey_P, false)) replay->togglePlaying();
+      } else {
+        if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) gate.step();
+        if (ImGui::IsKeyPressed(ImGuiKey_P, false)) gate.toggle();
+      }
       if (ImGui::IsKeyPressed(ImGuiKey_F1, false) || typed(U'?')) controls.showHelp = !controls.showHelp;
       if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         if (controls.showHelp) {
@@ -843,7 +909,11 @@ void runWindow(glviz::Window& window, glviz::Texture& before, glviz::Texture& af
     const glviz::ImageOptions options{.rowLineStep = controls.rowLines ? controls.lineStep : 0};
     if (controls.showBefore) {
       if (ImGui::Begin(kBeforeWindow, &controls.showBefore)) {
-        if (!before.empty()) glviz::image(before, options);
+        if (!before.empty()) {
+          glviz::image(before, options);
+        } else if (replay != nullptr) {
+          ImGui::TextWrapped("Images are not stored in the session file.");
+        }
       }
       ImGui::End();
     }
@@ -852,6 +922,8 @@ void runWindow(glviz::Window& window, glviz::Texture& before, glviz::Texture& af
         if (!after.empty()) {
           const glviz::ImageTransform t = glviz::image(after, options);
           if (overlay != nullptr && t.valid) drawImageOverlay(t, after.width(), *overlay, controls);
+        } else if (replay != nullptr) {
+          ImGui::TextWrapped("Images are not stored in the session file.");
         }
       }
       ImGui::End();
@@ -862,7 +934,11 @@ void runWindow(glviz::Window& window, glviz::Texture& before, glviz::Texture& af
     drawPlots(controls, history);
     drawEventsPanel(controls, status.log);
     drawDisplayPanel(controls, cloud, map.uploadCount(), snapshot.get(), trajectory);
-    drawPlaybackPanel(controls, gate, statusInput);
+    if (replay != nullptr) {
+      drawReplayPanel(controls, *replay);
+    } else {
+      drawPlaybackPanel(controls, gate, statusInput);
+    }
     drawHelpWindow(controls);
 
     window.endFrame();
@@ -892,7 +968,16 @@ std::expected<std::unique_ptr<Viewer>, std::string> Viewer::create(const std::st
 void Viewer::run(PlaybackGate& gate, const SnapshotBuffer<ViewerFrame>& frames, EventQueue<EstimatedPose>& poses,
                  EventQueue<FrameStats>& stats) {
   runWindow(window_, before_, after_, map_, cloud_, camera_, controls_, trajectory_, history_, status_, buildLayout_,
-            gate, frames, poses, stats, mapSource_);
+            gate, frames, poses, stats, mapSource_, nullptr);
+}
+
+void Viewer::runReplay(ReplaySource& source) {
+  PlaybackGate gate;  // unused in a replay
+  SnapshotBuffer<ViewerFrame> frames;
+  EventQueue<EstimatedPose> poses;
+  EventQueue<FrameStats> stats;
+  runWindow(window_, before_, after_, map_, cloud_, camera_, controls_, trajectory_, history_, status_, buildLayout_,
+            gate, frames, poses, stats, nullptr, &source);
 }
 
 }  // namespace orb::viewer

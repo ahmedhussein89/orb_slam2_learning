@@ -4,6 +4,7 @@
 #include "core/snapshot.hpp"
 #include "viewer/event_log.hpp"
 #include "viewer/overlay.hpp"
+#include "viewer/replay_source.hpp"
 #include "viewer/status_bar.hpp"
 #include "viewer/trajectory.hpp"
 #include "viewer/viewer.hpp"
@@ -53,6 +54,9 @@ void drawDisplayPanel(ViewerControls& controls, const MapCloud& cloud, std::uint
 
 /// "Playback": Play / Pause, Step, Step N, speed relative to real time. Only the gate is touched.
 void drawPlaybackPanel(ViewerControls& controls, PlaybackGate& gate, const StatusBarInput& status);
+
+/// The Playback panel of a replay: play / pause, back / step, step N, a seek slider and the speed. Moves `source`.
+void drawReplayPanel(ViewerControls& controls, ReplaySource& source);
 
 /// The keyboard and mouse help window (closes with its X, F1 or ?).
 void drawHelpWindow(ViewerControls& controls);

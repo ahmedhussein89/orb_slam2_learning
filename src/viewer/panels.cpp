@@ -283,6 +283,55 @@ void drawPlaybackPanel(ViewerControls& controls, PlaybackGate& gate, const Statu
   ImGui::End();
 }
 
+void drawReplayPanel(ViewerControls& controls, ReplaySource& source) {
+  if (!controls.showPlayback) return;
+  firstUseSize(kPanelWidth, 220.0F);
+  if (ImGui::Begin(kPlaybackWindow, &controls.showPlayback)) {
+    const float scale = uiScale();
+    const bool atStart = source.index() == 0;
+    const bool atEnd = source.index() + 1 >= source.count();
+    if (ImGui::Button(source.playing() ? "Pause (P)" : "Play (P)")) source.togglePlaying();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(atStart);
+    if (ImGui::Button("Back (Left)")) source.step(-1);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(atEnd);
+    if (ImGui::Button("Step (Space)")) source.step(1);
+    ImGui::EndDisabled();
+
+    ImGui::SetNextItemWidth(100.0F * scale);
+    ImGui::InputInt("##stepCount", &controls.stepCount, 1, 10);
+    controls.stepCount = std::clamp(controls.stepCount, 1, 1000);
+    ImGui::SameLine();
+    if (ImGui::Button("Back N")) source.step(-controls.stepCount);
+    ImGui::SameLine();
+    if (ImGui::Button("Step N")) source.step(controls.stepCount);
+
+    int frame = static_cast<int>(source.index());
+    ImGui::SetNextItemWidth(-1.0F);
+    if (ImGui::SliderInt("##seek", &frame, 0, static_cast<int>(source.count()) - 1, "frame %d")) {
+      source.seek(static_cast<std::size_t>(frame));
+    }
+
+    const int current = presetOf(source.fps());
+    const std::string custom = std::format("custom ({:.1f} fps)", source.fps());
+    ImGui::SetNextItemWidth(170.0F * scale);
+    if (ImGui::BeginCombo("speed", current >= 0 ? kSpeeds[static_cast<std::size_t>(current)].label : custom.c_str())) {
+      for (std::size_t i = 0; i < kSpeeds.size(); ++i) {
+        if (ImGui::Selectable(kSpeeds[i].label, std::cmp_equal(i, current))) {
+          source.setFps(kSpeeds[i].factor * theme::kSensorRateHz);
+        }
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::TextColored(healthVec4(source.playing() ? theme::Health::good : theme::Health::warn),
+                       source.playing() ? "replay: playing" : "replay: paused");
+    ImGui::TextDisabled("Recorded session: nothing is computed. Images are not stored.");
+  }
+  ImGui::End();
+}
+
 void drawHelpWindow(ViewerControls& controls) {
   if (!controls.showHelp) return;
   const ImGuiViewport* viewport = ImGui::GetMainViewport();

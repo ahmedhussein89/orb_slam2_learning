@@ -8,6 +8,7 @@
 #include "viewer/map_lines.hpp"
 #include "viewer/orbit_camera.hpp"
 #include "viewer/overlay.hpp"
+#include "viewer/replay_source.hpp"
 #include "viewer/stats_history.hpp"
 #include "viewer/status_model.hpp"
 #include "viewer/trajectory.hpp"
@@ -94,6 +95,11 @@ class Viewer final {
   /// The worker thread must not call anything else of the Viewer. Nothing is held locked while drawing.
   void run(PlaybackGate& gate, const SnapshotBuffer<ViewerFrame>& frames, EventQueue<EstimatedPose>& poses,
            EventQueue<FrameStats>& stats);
+
+  /// Replays a recorded session on the calling thread (the one that called `create`), with no worker and no SLAM: the
+  /// Playback panel seeks in `source` (also backwards) and the panels show the recorded numbers up to the current
+  /// frame. Images are not recorded, so the image panels say so. Returns when the user quits.
+  void runReplay(ReplaySource& source);
 
   /// Where the Map panel reads keyframes and edges from (not owned, must outlive the Viewer; null = none). The viewer
   /// takes the newest snapshot once per frame and holds no lock while drawing. No snapshot: no frustums or edges.

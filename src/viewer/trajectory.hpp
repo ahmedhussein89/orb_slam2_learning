@@ -40,6 +40,10 @@ class TrajectoryView final {
   /// ground truth and the ATE; keeps the estimated poses.
   void setGroundTruth(std::vector<GroundTruthSample> groundTruth, const Sophus::SE3d& T_BS);
 
+  /// Drops the estimated poses and everything derived from them (polylines, ground-truth polyline, ATE). Keeps the
+  /// ground truth data, so the poses can be added again (replay seeks backwards).
+  void clearEstimate();
+
   /// Appends one tracked pose T_W_C (cam0 in the estimate world), timestamps increasing.
   void addEstimatedPose(std::int64_t timestampNs, const Sophus::SE3d& T_W_C);
 

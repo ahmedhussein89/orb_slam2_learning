@@ -52,6 +52,22 @@ void TrajectoryView::setGroundTruth(std::vector<GroundTruthSample> groundTruth, 
   ++version_;
 }
 
+void TrajectoryView::clearEstimate() {
+  estimate_.clear();
+  estimatedLines_.clear();
+  estimatedXz_.clear();
+  groundTruthLines_.clear();
+  groundTruthXz_.clear();
+  latestPose_.reset();
+  align_.reset();
+  lastGt_.reset();
+  gtCursor_ = 0;
+  ate_.reset();
+  posesAtLastAte_ = 0;
+  rebuildBounds();
+  ++version_;
+}
+
 void TrajectoryView::addEstimatedPose(std::int64_t timestampNs, const Sophus::SE3d& T_W_C) {
   if (!estimate_.empty()) {
     estimatedLines_.push_back(vertex(estimate_.back().pose.translation(), theme::kEstimate));
