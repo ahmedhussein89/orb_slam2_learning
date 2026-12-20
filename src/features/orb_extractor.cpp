@@ -21,8 +21,8 @@ constexpr float kPatchSize = 31.0F;
 
 /// Splits `nFeatures` over the levels as a geometric series with ratio 1 / scaleFactor: level 0 gets the largest
 /// share and each coarser level gets 1 / scaleFactor times the previous one. A level k is about scaleFactor^k times
-/// smaller in each dimension, so this gives every level a similar number of keypoints per unit of scene length. The
-/// last level takes whatever is left, so the sum is exactly `nFeatures`.
+/// smaller in each dimension, and it gets scaleFactor^k times fewer keypoints. The last level takes whatever is
+/// left, so the sum is exactly `nFeatures`.
 std::vector<int> splitFeaturesOverLevels(int nFeatures, double scaleFactor, int nLevels) {
   const double ratio = 1.0 / scaleFactor;
   // Sum of a geometric series: first * (1 - ratio^n) / (1 - ratio) = nFeatures.
