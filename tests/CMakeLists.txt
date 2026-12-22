@@ -2,10 +2,12 @@ include(GoogleTest)
 
 add_executable(orb_slam2_tests
   config_test.cpp
+  culling_test.cpp
   depth_overlay_test.cpp
   euroc_groundtruth_test.cpp
   fast_grid_test.cpp
   frame_test.cpp
+  fusion_test.cpp
   image_pyramid_test.cpp
   local_ba_adapter_test.cpp
   local_ba_integration_test.cpp
@@ -30,6 +32,7 @@ add_executable(orb_slam2_tests
   stereo_rectifier_test.cpp
   thread_handoff_test.cpp
   tracker_test.cpp
+  triangulation_test.cpp
 )
 target_link_libraries(orb_slam2_tests PRIVATE
   orb_slam2::core
