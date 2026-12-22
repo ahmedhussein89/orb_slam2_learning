@@ -7,6 +7,9 @@ add_executable(orb_slam2_tests
   fast_grid_test.cpp
   frame_test.cpp
   image_pyramid_test.cpp
+  local_ba_adapter_test.cpp
+  local_ba_integration_test.cpp
+  local_ba_test.cpp
   orientation_test.cpp
   playback_gate_test.cpp
   pose_optimizer_test.cpp
@@ -33,6 +36,7 @@ target_link_libraries(orb_slam2_tests PRIVATE
   orb_slam2::features
   orb_slam2::io
   orb_slam2::map
+  orb_slam2::mapping
   orb_slam2::optim
   orb_slam2::tracking
   orb_slam2::warnings
