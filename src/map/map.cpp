@@ -23,6 +23,21 @@ std::vector<KeyFrameId> Map::bestCovisibleKeyFrames(KeyFrameId handle, std::size
   return out;
 }
 
+int Map::weightedObservations(MapPointId point, int stereoWeight) const {
+  const MapPoint* target = mapPointArena.get(point);
+  if (target == nullptr) {
+    return 0;
+  }
+  int total = 0;
+  for (const MapObservation& obs : target->observations) {
+    const KeyFrame* observer = keyFrameArena.get(obs.keyFrame);
+    const bool stereo =
+        observer != nullptr && obs.keypoint < observer->uRight.size() && observer->uRight[obs.keypoint] >= 0.0F;
+    total += stereo ? stereoWeight : 1;
+  }
+  return total;
+}
+
 KeyFrameId Map::addKeyFrame(KeyFrame keyFrame) {
   keyFrame.serial = nextSerial++;
   keyFrame.points.assign(keyFrame.keypoints.size(), MapPointId{});
@@ -153,6 +168,66 @@ bool Map::updateMapPoint(MapPointId point) {
     target->maxDistance = range.maxDistance;
   }
   ++mapRevision;
+  return true;
+}
+
+bool Map::setKeyFramePose(KeyFrameId handle, const Sophus::SE3d& tcw) {
+  KeyFrame* target = mutableKeyFrame(handle);
+  if (target == nullptr) {
+    return false;
+  }
+  target->tcw = tcw;
+  ++mapRevision;
+  return true;
+}
+
+bool Map::setMapPointPosition(MapPointId point, const Eigen::Vector3d& positionW) {
+  MapPoint* target = mutableMapPoint(point);
+  if (target == nullptr) {
+    return false;
+  }
+  target->positionW = positionW;
+  ++mapRevision;
+  return true;
+}
+
+bool Map::addPointSearchCounts(MapPointId point, int visible, int found) {
+  MapPoint* target = mutableMapPoint(point);
+  if (target == nullptr) {
+    return false;
+  }
+  target->visible += visible;
+  target->found += found;
+  ++mapRevision;
+  return true;
+}
+
+bool Map::eraseKeyFrame(KeyFrameId handle) {
+  const KeyFrame* target = mutableKeyFrame(handle);
+  if (target == nullptr) {
+    return false;
+  }
+  // Copies: the loops below edit the keyframe's own vectors.
+  const std::vector<MapPointId> points = target->points;
+  for (const MapPointId pointId : points) {
+    if (pointId.valid()) {
+      eraseObservation(pointId, handle);
+    }
+  }
+  std::vector<KeyFrameId> neighbors;
+  neighbors.reserve(target->covisibility.size());
+  for (const CovisibilityEdge& edge : target->covisibility) {
+    neighbors.push_back(edge.keyFrame);
+    if (KeyFrame* neighbor = mutableKeyFrame(edge.keyFrame); neighbor != nullptr) {
+      std::erase_if(neighbor->covisibility,
+                    [&](const CovisibilityEdge& edgeRef) { return edgeRef.keyFrame == handle; });
+    }
+  }
+  keyFrameArena.erase(handle);
+  ++mapRevision;
+  for (const KeyFrameId neighbor : neighbors) {
+    updateCovisibility(neighbor);
+  }
   return true;
 }
 

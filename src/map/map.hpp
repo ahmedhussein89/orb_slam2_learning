@@ -52,6 +52,12 @@ class Map final {
   /// for a stale ID.
   [[nodiscard]] std::vector<KeyFrameId> bestCovisibleKeyFrames(KeyFrameId handle, std::size_t count) const;
 
+  /// The point's observation count as the original ORB-SLAM2 keeps it (`MapPoint::Observations()`): an observation by a
+  /// keypoint with a stereo match counts `stereoWeight` times (2 in the original), any other once. 0 for a stale ID.
+  /// @param point Point to count.
+  /// @param stereoWeight Weight of a stereo observation.
+  [[nodiscard]] int weightedObservations(MapPointId point, int stereoWeight = 2) const;
+
   /// Debug check of the map invariants: observations agree on both sides, every ID in the map is live, every point has
   /// at least one observation and its reference keyframe among them, at most one observation per keyframe and point,
   /// serials are unique, covisibility edges are mirrored with the same weight. Returns one message per violation
@@ -97,6 +103,23 @@ class Map final {
   /// reaches it. Call it after the keyframe's observations changed; other keyframes' edges toward it are not
   /// recomputed from their side.
   bool updateCovisibility(KeyFrameId handle);
+
+  /// Sets the pose of a keyframe (world -> camera), e.g. from bundle adjustment. Returns false for a stale ID. Derived
+  /// data (map point normals, covisibility) is not updated.
+  bool setKeyFramePose(KeyFrameId handle, const Sophus::SE3d& tcw);
+
+  /// Sets the position of a map point. Returns false for a stale ID. Call `updateMapPoint` afterwards to refresh the
+  /// normal and the distance range.
+  bool setMapPointPosition(MapPointId point, const Eigen::Vector3d& positionW);
+
+  /// Adds to the visible / found counters of a point (see `MapPoint::visible`). Returns false for a stale ID.
+  bool addPointSearchCounts(MapPointId point, int visible, int found);
+
+  /// Erases a keyframe: unlinks all its observations (points left without observations are erased, the reference
+  /// keyframe of the others is handed over), removes its covisibility edges, then recomputes the covisibility of its
+  /// former neighbors (so none is left without an edge). Returns false for a stale ID. The caller decides which
+  /// keyframes may go (e.g. never the first one).
+  bool eraseKeyFrame(KeyFrameId handle);
 
   /// Erases every keyframe and map point (all IDs become stale). The serial counter keeps counting.
   void clear();

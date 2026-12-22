@@ -245,6 +245,23 @@ TEST(Map, AddMapPointLinksBothSidesAndComputesTheDerivedData) {
   EXPECT_EQ(map.mapPoints().size(), 1U);
 }
 
+TEST(Map, WeightedObservationsCountAStereoObservationTwice) {
+  orb::Map map;
+  orb::KeyFrame stereoFrame = handMadeKeyFrame(4);
+  stereoFrame.uRight[1] = 10.0F;  // keypoint 1 has a stereo match, the others none
+  orb::KeyFrame monoFrame = handMadeKeyFrame(4);
+  const orb::KeyFrameId stereo = map.addKeyFrame(std::move(stereoFrame));
+  const orb::KeyFrameId mono = map.addKeyFrame(std::move(monoFrame));
+  const orb::MapPointId point = map.addMapPoint(Eigen::Vector3d(0, 0, 1), stereo, 1);
+  ASSERT_TRUE(point.valid());
+  EXPECT_EQ(map.weightedObservations(point), 2);  // one stereo observation
+  EXPECT_EQ(map.weightedObservations(point, 3), 3);
+  ASSERT_TRUE(map.addObservation(point, mono, 1));
+  EXPECT_EQ(map.weightedObservations(point), 3);  // + one mono observation
+  map.eraseMapPoint(point);
+  EXPECT_EQ(map.weightedObservations(point), 0);  // stale ID
+}
+
 TEST(Map, AddObservationRefusesDuplicatesAndTakenKeypoints) {
   orb::Map map;
   const orb::KeyFrameId keyFrame0 = map.addKeyFrame(handMadeKeyFrame(4));

@@ -42,7 +42,18 @@ struct MapPoint final {
 
   std::vector<MapObservation> observations;  ///< In the order they were added; at most one per keyframe.
   KeyFrameId referenceKeyFrame;              ///< Keyframe that created the point (or the oldest remaining observer).
+
+  /// Search statistics for culling: how many frames the point was expected to be seen in (inside the frustum) and in
+  /// how many it was found. Both start at 1 (as in the original) so the ratio is 1 until tracking reports. Changed
+  /// through `Map::addPointSearchCounts`.
+  int visible = 1;
+  int found = 1;
 };
+
+/// A point is expected to be visible from a camera at distance `kMinDistanceFactor * minDistance` up to
+/// `kMaxDistanceFactor * maxDistance` (the original's "distance invariance" margins).
+inline constexpr double kMinDistanceFactor = 0.8;
+inline constexpr double kMaxDistanceFactor = 1.2;
 
 /// Valid distance range of a point.
 struct DistanceRange final {
