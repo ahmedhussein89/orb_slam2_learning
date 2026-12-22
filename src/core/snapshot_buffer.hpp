@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/safec.hpp"
+
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -14,7 +16,7 @@ template <class T>
 class SnapshotBuffer {
  public:
   /// Publishes a new snapshot and returns its version (starts at 1).
-  std::uint64_t publish(T value) {
+  ORB_UNSAFE std::uint64_t publish(T value) {
     auto next = std::make_shared<T>(std::move(value));
     std::shared_ptr<const T> old;  // released outside the lock
     std::uint64_t v = 0;
@@ -30,13 +32,13 @@ class SnapshotBuffer {
   }
 
   /// Returns the newest snapshot, or null if nothing was published yet.
-  [[nodiscard]] std::shared_ptr<const T> latest() const {
+  ORB_UNSAFE [[nodiscard]] std::shared_ptr<const T> latest() const {
     std::scoped_lock lock(mutex_);
     return latest_;
   }
 
   /// Version of the newest snapshot, 0 if none.
-  [[nodiscard]] std::uint64_t version() const {
+  ORB_UNSAFE [[nodiscard]] std::uint64_t version() const {
     std::scoped_lock lock(mutex_);
     return version_;
   }

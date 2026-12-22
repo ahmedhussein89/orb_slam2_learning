@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/safec.hpp"
+
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -17,7 +19,7 @@ class EventQueue {
   }
 
   /// Takes all queued items, oldest first. Empty if there are none.
-  [[nodiscard]] std::vector<T> drain() {
+  ORB_UNSAFE [[nodiscard]] std::vector<T> drain() {
     std::vector<T> out;
     std::scoped_lock lock(mutex_);
     out.swap(items_);

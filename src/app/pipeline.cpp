@@ -14,7 +14,6 @@
 #include <cstddef>
 #include <filesystem>
 #include <format>
-#include <iterator>
 #include <string_view>
 #include <system_error>
 #include <thread>
@@ -157,7 +156,7 @@ std::expected<Setup, std::string> loadSetup(const Options& opts) {
 
 std::expected<void, std::string> Pipeline::processFrame(std::size_t frameIndex) {
   assert(frameIndex < setup.nFrames);
-  const orb::StereoPairPaths& stereoPaths = *std::next(setup.pairs.cbegin(), static_cast<std::ptrdiff_t>(frameIndex));
+  const orb::StereoPairPaths& stereoPaths = setup.pairs[frameIndex];
 
   const auto stereoImages = orb::load_stereo_images(stereoPaths);
   if (!stereoImages) {
@@ -201,6 +200,9 @@ std::expected<void, std::string> Pipeline::finish() const {
   const double perFrame = processed > 0 ? 1.0 / static_cast<double>(processed) : 0.0;
   spdlog::info("tracked {} of {} frames ({} without pose), mean per frame: {:.1f} ms buildFrame, {:.1f} ms tracking",
                trajectory.size(), processed, nLost, buildMs * perFrame, trackMs * perFrame);
+  const auto [nKeyFrames, nPoints] =
+      tracker.map().read([](const Map& map) { return std::pair{map.keyFrames().size(), map.mapPoints().size()}; });
+  spdlog::info("final map: {} keyframes, {} map points", nKeyFrames, nPoints);
   if (const auto written = orb::write_tum_trajectory(opts.trajectoryPath, trajectory); !written) {
     return std::unexpected(written.error().message);
   }

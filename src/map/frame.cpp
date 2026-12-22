@@ -14,11 +14,11 @@ std::vector<std::uint32_t> featuresInArea(const Frame& frame, float xPx, float y
 
 std::optional<Eigen::Vector3d> unprojectKeypoint(const Frame& frame, std::size_t index) {
   assert(index < frame.keypoints.size());
-  const float depthZ = *std::next(frame.depth.cbegin(), static_cast<std::ptrdiff_t>(index));
+  const float depthZ = frame.depth[index];
   if (depthZ <= 0.0F) {
     return std::nullopt;
   }
-  const cv::Point2f& point = std::next(frame.keypoints.cbegin(), static_cast<std::ptrdiff_t>(index))->pt;
+  const cv::Point2f& point = frame.keypoints[index].pt;
   return frame.camera.unproject(static_cast<double>(point.x), static_cast<double>(point.y),
                                 static_cast<double>(depthZ));
 }

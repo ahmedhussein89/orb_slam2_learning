@@ -7,6 +7,8 @@
 /// "bad" flag.
 #pragma once
 
+#include "core/safec.hpp"
+
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -75,14 +77,14 @@ class SlotMap final {
 
   /// The object of `slotId`, or nullptr if the ID is stale or invalid.
   /// @note The pointer is valid only until the next `insert`, `erase` or `clear` (the slots may be reallocated).
-  [[nodiscard]] T* get(Id slotId) {
+  ORB_UNSAFE [[nodiscard]] T* get(Id slotId) ORB_LIFETIMEBOUND {
     Slot* slot = liveSlot(slotId);
     if (slot == nullptr || !slot->value) {
       return nullptr;
     }
     return &*slot->value;
   }
-  [[nodiscard]] const T* get(Id slotId) const {
+  ORB_UNSAFE [[nodiscard]] const T* get(Id slotId) const ORB_LIFETIMEBOUND {
     const Slot* slot = liveSlot(slotId);
     if (slot == nullptr || !slot->value) {
       return nullptr;
@@ -133,7 +135,7 @@ class SlotMap final {
   }
 
   /// IDs of the live objects in slot index order.
-  [[nodiscard]] std::vector<Id> ids() const {
+  ORB_UNSAFE [[nodiscard]] std::vector<Id> ids() const {
     std::vector<Id> out;
     out.reserve(liveCount);
     forEach([&out](Id slotId, const T&) { out.push_back(slotId); });
@@ -159,14 +161,14 @@ class SlotMap final {
     }
   }
 
-  [[nodiscard]] Slot* liveSlot(Id slotId) {
+  ORB_UNSAFE [[nodiscard]] Slot* liveSlot(Id slotId) ORB_LIFETIMEBOUND {
     if (slotId.index >= slots.size()) {
       return nullptr;
     }
     Slot& slot = slots[slotId.index];
     return slot.value && slot.generation == slotId.generation ? &slot : nullptr;
   }
-  [[nodiscard]] const Slot* liveSlot(Id slotId) const {
+  ORB_UNSAFE [[nodiscard]] const Slot* liveSlot(Id slotId) const ORB_LIFETIMEBOUND {
     if (slotId.index >= slots.size()) {
       return nullptr;
     }
