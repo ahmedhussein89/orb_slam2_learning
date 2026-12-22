@@ -7,6 +7,7 @@
 #include "features/projection_matching.hpp"
 #include "map/frame.hpp"
 #include "map/map.hpp"
+#include "mapping/local_mapping.hpp"
 #include "optim/pose_optimizer.hpp"
 
 #include <sophus/se3.hpp>
@@ -57,7 +58,7 @@ struct KeyFrameDecisionInput final {
   int trackedClose = 0;      ///< Close keypoints matched to a map point (inliers).
   int nonTrackedClose = 0;   ///< Close keypoints without a map point.
   int inliers = 0;           ///< Map point inliers of the local map tracking.
-  int referenceMatches = 0;  ///< Map points of the reference keyframe seen by enough keyframes (3; 2 while <= 2 KFs).
+  int referenceMatches = 0;  ///< Points of the reference keyframe with weighted observations >= 3 (2 while <= 2 KFs).
 };
 
 /// True if the frame should become a keyframe:
@@ -107,6 +108,15 @@ struct TrackerParams final {
   ProjectionMatchParams matcher{.checkOrientation = true};
   /// Motion-only BA: 4 rounds (Huber in the first 3), chi-square 7.815 / 5.991.
   optim::PoseOptimizerParams optimizer{};
+
+  /// Single-thread local mapping: after each keyframe insertion run `processKeyFrame` on it (read -> compute -> apply
+  /// for each stage, stage switches and settings in `localMappingParams`) and record the visible / found counters of
+  /// the local map points that the culling rule needs. Off by default: the baseline run stays unchanged.
+  bool localMapping = false;
+  /// Only local BA after each keyframe insertion (`LocalMappingParams::bundleAdjustmentOnly`, no counters). Ignored if
+  /// `localMapping` is on.
+  bool localBa = false;
+  LocalMappingParams localMappingParams{};  ///< Used if `localMapping`; `localBa` uses its BA and keeps the rest off.
 };
 
 /// State machine of the tracker: notInitialized -> ok <-> lost (-> notInitialized after `maxLostFrames`).
@@ -220,6 +230,10 @@ struct LocalMapResult final {
   int numMatches = 0;              ///< Matches in the final optimization (map points + temporary points).
   int numInliers = 0;              ///< Map point inliers.
   std::vector<MapPointId> points;  ///< Per keypoint: the inlier map point; invalid = none (temporary points dropped).
+  /// Map points that were in view of the frame (matched inliers or not): the local points that project inside the image
+  /// and are seen from within acos(`minViewCos`) of their normal, plus every map point of the pose attempt. `points`
+  /// are the ones among them that were found. Feeds `Map::addPointSearchCounts` (the original's visible / found).
+  std::vector<MapPointId> visible;
 };
 
 /// Local map tracking (compute side): matches `localPoints` around `attempt.tcw` (keypoints already matched to a map
@@ -271,6 +285,10 @@ class Tracker final {
  private:
   TrackingResult initialize(const Frame& frame);
   TrackingResult trackExisting(const Frame& frame);
+  /// Local mapping step (`processKeyFrame`) for the keyframe just inserted, if enabled.
+  void runLocalMapping(KeyFrameId keyFrame);
+  /// Adds this frame's visible / found counts to the map points (`LocalMapResult::visible`, `points`).
+  void recordSearchCounts(const LocalMapResult& local);
   /// The frame is tracked at `tcw` with `points`: keyframe decision and insertion, then it becomes the last frame.
   bool acceptFrame(const Frame& frame, const Sophus::SE3d& tcw, std::vector<MapPointId> points,
                    const LocalMap& localMap, int inliers);

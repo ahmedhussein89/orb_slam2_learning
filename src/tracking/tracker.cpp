@@ -1,5 +1,6 @@
 #include "tracking/tracker.hpp"
 
+#include "mapping/local_mapping.hpp"
 #include "tracking/motion_model.hpp"
 
 #include <spdlog/spdlog.h>
@@ -11,11 +12,6 @@
 
 namespace orb {
 namespace {
-
-/// Local map search keeps points whose distance to the frame lies within this range of the point's scale-invariance
-/// limits (original: 0.8 * minDistance, 1.2 * maxDistance).
-constexpr double kMinDistanceFactor = 0.8;
-constexpr double kMaxDistanceFactor = 1.2;
 
 optim::PinholeStereo toPinhole(const StereoCamera& camera) {
   return {.fx = camera.fx, .fy = camera.fy, .cx = camera.cx, .cy = camera.cy, .bf = camera.bf};
@@ -64,6 +60,29 @@ optim::PoseObservation poseObservation(const Frame& frame, std::size_t keypoint,
           .uv = {static_cast<double>(keyPoint.pt.x), static_cast<double>(keyPoint.pt.y)},
           .uRight = static_cast<double>(frame.uRight[keypoint]),
           .invSigma2 = 1.0 / (scale * scale)};
+}
+
+/// True if `pointW` is in view of `frame` at `tcw`: in front of the camera, projected inside the image bounds, and (if
+/// `normal` is given, point -> camera) seen from within acos(`minViewCos`) of it. The same tests the projection search
+/// applies, so "visible" means "the search could have found it".
+bool isInView(const Frame& frame, const Sophus::SE3d& tcw, const Eigen::Vector3d& pointW, const Eigen::Vector3d* normal,
+              float minViewCos) {
+  const Eigen::Vector3d pointCam = tcw * pointW;
+  if (!(pointCam.z() > 0.0)) {
+    return false;
+  }
+  const Eigen::Vector2d pixel = frame.camera.project(pointCam);
+  const ImageBounds& bounds = frame.grid.bounds;
+  const auto u = static_cast<float>(pixel.x());
+  const auto v = static_cast<float>(pixel.y());
+  if (!(u >= bounds.minX && u < bounds.maxX && v >= bounds.minY && v < bounds.maxY)) {
+    return false;
+  }
+  if (normal == nullptr) {
+    return true;
+  }
+  const Eigen::Vector3d toCamera = (tcw.inverse().translation() - pointW).normalized();
+  return toCamera.dot(*normal) >= static_cast<double>(minViewCos);
 }
 
 }  // namespace
@@ -252,12 +271,12 @@ LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& t
     }
   }
 
-  // Reference matches: points of the reference keyframe seen by enough keyframes.
-  const std::size_t minObservations = map.keyFrames().size() <= 2 ? 2 : 3;
+  // Reference matches: points of the reference keyframe with enough observations. As in the original the observations
+  // are weighted (a stereo observation counts twice), so two stereo keyframes are enough.
+  const int minObservations = map.keyFrames().size() <= 2 ? 2 : 3;
   if (const KeyFrame* reference = map.keyFrame(local.reference); reference != nullptr) {
     for (const MapPointId pointId : reference->points) {
-      const MapPoint* point = map.mapPoint(pointId);
-      if (point != nullptr && point->observations.size() >= minObservations) {
+      if (map.weightedObservations(pointId) >= minObservations) {
         ++local.referenceMatches;
       }
     }
@@ -344,6 +363,20 @@ LocalMapResult trackLocalMap(const Frame& frame, const TrackAttempt& attempt, co
       }
       slot = {
           .matched = true, .pointW = localPoints.positions[match.candidate], .id = localPoints.ids[match.candidate]};
+    }
+  }
+
+  // Visible: the map points matched so far, and the local points that project into the image.
+  for (const ProjectionMatch& match : attempt.inliers) {
+    if (attemptPoints.ids[match.candidate].valid()) {
+      result.visible.push_back(attemptPoints.ids[match.candidate]);
+    }
+  }
+  const bool haveNormals = localPoints.normals.size() == localPoints.size();
+  for (std::size_t i = 0; i < localPoints.size(); ++i) {
+    const Eigen::Vector3d* normal = haveNormals ? &localPoints.normals[i] : nullptr;
+    if (isInView(frame, attempt.tcw, localPoints.positions[i], normal, params.matcher.minViewCos)) {
+      result.visible.push_back(localPoints.ids[i]);
     }
   }
 
@@ -487,6 +520,9 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
   }
 
   if (local.success) {
+    if (settings.localMapping) {
+      recordSearchCounts(local);  // the found / visible ratio is what map point culling looks at
+    }
     // The velocity is only meaningful between two consecutive tracked frames.
     hasVelocity = wasOk;
     if (wasOk) {
@@ -523,6 +559,35 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
           .numInliers = reachedLocalMap ? local.numInliers : attempt.numInliers};
 }
 
+void Tracker::runLocalMapping(KeyFrameId keyFrame) {
+  if (settings.localMapping) {
+    const LocalMappingStats stats = processKeyFrame(sharedMap, keyFrame, settings.localMappingParams);
+    spdlog::debug(
+        "local mapping: {} points culled, {} triangulated, {} merged, {} fused observations, BA {} ({} poses, {} "
+        "points, "
+        "{} observations erased), {} keyframes culled",
+        stats.pointsCulled, stats.pointsTriangulated, stats.pointsMerged, stats.observationsFused, stats.baRan,
+        stats.baPosesUpdated, stats.baPointsUpdated, stats.baObservationsErased, stats.keyFramesCulled);
+  } else if (settings.localBa) {
+    LocalMappingParams params = LocalMappingParams::bundleAdjustmentOnly();
+    params.ba = settings.localMappingParams.ba;
+    processKeyFrame(sharedMap, keyFrame, params);
+  }
+}
+
+void Tracker::recordSearchCounts(const LocalMapResult& local) {
+  sharedMap.write([&](Map& map) {
+    for (const MapPointId point : local.visible) {
+      map.addPointSearchCounts(point, 1, 0);
+    }
+    for (const MapPointId point : local.points) {
+      if (point.valid()) {
+        map.addPointSearchCounts(point, 0, 1);
+      }
+    }
+  });
+}
+
 bool Tracker::acceptFrame(const Frame& frame, const Sophus::SE3d& tcw, std::vector<MapPointId> points,
                           const LocalMap& localMap, int inliers) {
   if (localMap.reference.valid()) {
@@ -550,6 +615,7 @@ bool Tracker::acceptFrame(const Frame& frame, const Sophus::SE3d& tcw, std::vect
     });
     referenceKeyFrame = keyFrame;
     points = std::move(keyFramePoints);
+    runLocalMapping(keyFrame);  // erased points leave stale IDs in `points`; every reader skips those
   }
   lastFrame = frame;
   lastFramePoints = std::move(points);

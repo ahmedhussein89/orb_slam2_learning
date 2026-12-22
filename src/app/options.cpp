@@ -19,8 +19,16 @@ std::expected<Options, int> parseOptions(std::span<char* const> args) {
   app.add_option("--dump-depth", options.depthDir,
                  "Extract ORB features, match stereo and save a depth overlay of every --save-every-th pair here");
   app.add_flag("--track", options.track,
-               "Run stereo tracking (motion model, local map, keyframes; no local mapping yet) and write the camera "
+               "Run stereo tracking (motion model, local map, keyframes; local mapping with --local-mapping) and write "
+               "the camera "
                "trajectory");
+  app.add_flag("--local-ba", options.localBa,
+               "With --track: run local bundle adjustment on each new keyframe (single thread, off by default)")
+      ->needs("--track");
+  app.add_flag("--local-mapping", options.localMapping,
+               "With --track: run the full local mapping step on each new keyframe (point and keyframe culling, "
+               "triangulation, fusion, local BA; single thread, off by default; supersedes --local-ba)")
+      ->needs("--track");
   app.add_option("--trajectory", options.trajectoryPath,
                  "TUM trajectory written by --track: cam0 pose T_wc per tracked frame (cam0 frame, not the IMU body "
                  "frame: convert with T_BS before evo, see tools/eval)");

@@ -12,6 +12,7 @@ add_executable(orb_slam2_tests
   local_ba_adapter_test.cpp
   local_ba_integration_test.cpp
   local_ba_test.cpp
+  local_mapping_test.cpp
   orientation_test.cpp
   playback_gate_test.cpp
   pose_optimizer_test.cpp

@@ -28,6 +28,8 @@ struct Options final {
   bool show = false;
   bool autoplay = false;  ///< --show: start playing without pressing P.
   bool track = false;
+  bool localBa = false;       ///< --local-ba: run local BA after each keyframe insertion (with --track).
+  bool localMapping = false;  ///< --local-mapping: run the full single-thread local mapping step (with --track).
   std::filesystem::path sessionPath{"last_session.txt"};  ///< Session file written by --track (empty = off).
   std::filesystem::path replayPath;  ///< --replay: session file to replay; no SLAM computation. Empty = normal run.
 };

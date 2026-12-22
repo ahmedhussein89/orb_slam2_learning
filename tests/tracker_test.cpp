@@ -432,6 +432,91 @@ TEST(Tracker, InsertsKeyFramesThatShareTrackedPointsAndKeepsTheMapConsistent) {
   });
 }
 
+TEST(Tracker, LocalBaAfterKeyFrameInsertionRefinesTheMapAndKeepsItConsistent) {
+  // Same keyframe-heavy run with and without local BA: BA changes the map (poses / points) but tracking stays correct
+  // and the map invariants (two-way observations, symmetric covisibility) hold after every apply.
+  const PlaneSequence sequence;
+  orb::TrackerParams params;
+  params.keyFrame.maxTrackedClose = 1000000;
+  orb::Tracker plain(params);
+  params.localBa = true;
+  orb::Tracker withBa(params);
+  int inserted = 0;
+  for (int k = 0; k < 12; ++k) {
+    const orb::Frame frame = sequence.frame(k, 0.02);
+    const orb::TrackingResult baseline = plain.track(frame);
+    const orb::TrackingResult result = withBa.track(frame);
+    ASSERT_EQ(result.state, orb::TrackingState::ok) << "frame " << k;
+    ASSERT_EQ(baseline.state, orb::TrackingState::ok) << "frame " << k;
+    EXPECT_NEAR(result.tcw.inverse().translation().x(), 0.02 * k, 0.02) << "frame " << k;
+    if (result.keyFrameInserted) ++inserted;
+  }
+  ASSERT_GE(inserted, 3);
+  // (The keyframe decisions may differ: BA drops outlier observations, which changes the tracked-point counts.)
+  EXPECT_GE(keyFrameCount(withBa), 3U);
+
+  // Gather the first keyframe's pose and the multi-view point positions of the BA run and of the plain run.
+  const auto summarize = [](const orb::Tracker& tracker) {
+    return tracker.map().read([](const orb::Map& map) {
+      const std::vector<std::string> violations = map.invariantViolations();
+      EXPECT_TRUE(violations.empty()) << (violations.empty() ? std::string{} : violations.front());
+      std::vector<Eigen::Vector3d> positions;
+      map.mapPoints().forEach([&](orb::MapPointId, const orb::MapPoint& point) {
+        if (point.observations.size() > 1) positions.push_back(point.positionW);
+      });
+      map.keyFrames().forEach([&map](orb::KeyFrameId id, const orb::KeyFrame& keyFrame) {
+        ASSERT_FALSE(keyFrame.covisibility.empty()) << "keyframe " << keyFrame.serial;
+        EXPECT_FALSE(map.bestCovisibleKeyFrames(id, 1).empty());
+      });
+      return positions;
+    });
+  };
+  const std::vector<Eigen::Vector3d> refined = summarize(withBa);
+  const std::vector<Eigen::Vector3d> original = summarize(plain);
+  ASSERT_FALSE(refined.empty());
+  ASSERT_FALSE(original.empty());
+  // Local BA ran and moved something, but nothing blew up: every refined point stays near the plane (depth 3 m).
+  EXPECT_NE(refined, original);
+  for (const Eigen::Vector3d& position : refined) EXPECT_NEAR(position.z(), PlaneSequence::kPlaneDepth, 0.5);
+}
+
+TEST(Tracker, LocalMappingKeepsTheMapConsistentAndCountsPointSearches) {
+  const PlaneSequence sequence;
+  orb::TrackerParams params;
+  params.keyFrame.maxTrackedClose = 1000000;
+  params.localMapping = true;
+  orb::Tracker tracker(params);
+  orb::Tracker plain([&] {
+    orb::TrackerParams off = params;
+    off.localMapping = false;
+    return off;
+  }());
+  for (int k = 0; k < 12; ++k) {
+    const orb::Frame frame = sequence.frame(k, 0.02);
+    const orb::TrackingResult result = tracker.track(frame);
+    ASSERT_EQ(result.state, orb::TrackingState::ok) << "frame " << k;
+    EXPECT_NEAR(result.tcw.inverse().translation().x(), 0.02 * k, 0.02) << "frame " << k;
+    plain.track(frame);
+  }
+  const auto counters = [](const orb::Tracker& t) {
+    return t.map().read([](const orb::Map& map) {
+      EXPECT_TRUE(map.invariantViolations().empty());
+      int maxVisible = 0;
+      int maxFound = 0;
+      map.mapPoints().forEach([&](orb::MapPointId, const orb::MapPoint& point) {
+        EXPECT_LE(point.found, point.visible);
+        maxVisible = std::max(maxVisible, point.visible);
+        maxFound = std::max(maxFound, point.found);
+      });
+      return std::pair{maxVisible, maxFound};
+    });
+  };
+  // Tracking reports the local map points it expected / found; with local mapping off the counters stay at 1.
+  EXPECT_GT(counters(tracker).first, 3);
+  EXPECT_GT(counters(tracker).second, 3);
+  EXPECT_EQ(counters(plain), (std::pair{1, 1}));
+}
+
 TEST(Tracking, LocalMapIsTheObservingKeyFramePlusItsCovisibleNeighborAndTheirUnmatchedPoints) {
   const PlaneSequence sequence;
   orb::TrackerParams params;
@@ -482,5 +567,43 @@ TEST(Tracking, LocalMapIsTheObservingKeyFramePlusItsCovisibleNeighborAndTheirUnm
     std::vector<orb::MapPointId> ids = points.ids;
     std::ranges::sort(ids);
     EXPECT_EQ(std::ranges::adjacent_find(ids), ids.end());
+  });
+}
+
+TEST(Tracking, ReferenceMatchesCountWeightedObservations) {
+  // As in the original, an observation by a stereo keypoint counts twice: a point seen by two stereo keyframes already
+  // has the 3 observations the reference keyframe asks for (it does not need three keyframes).
+  const PlaneSequence sequence;
+  orb::TrackerParams params;
+  params.keyFrame.maxTrackedClose = 1000000;  // a keyframe on most frames
+  orb::Tracker tracker(params);
+  for (int k = 0; k < 8; ++k) ASSERT_EQ(tracker.track(sequence.frame(k, 0.02)).state, orb::TrackingState::ok);
+  const orb::Frame frame = sequence.frame(8, 0.02);
+
+  tracker.map().read([&](const orb::Map& map) {
+    ASSERT_GT(map.keyFrames().size(), 2U);
+    orb::KeyFrameId newest;
+    std::uint64_t newestSerial = 0;
+    map.keyFrames().forEach([&](orb::KeyFrameId id, const orb::KeyFrame& keyFrame) {
+      if (keyFrame.serial > newestSerial) {
+        newestSerial = keyFrame.serial;
+        newest = id;
+      }
+    });
+    const orb::KeyFrame& keyFrame = keyFrameOf(map, newest);
+    int weighted = 0;
+    int plain = 0;
+    for (const orb::MapPointId pointId : keyFrame.points) {
+      const orb::MapPoint* point = map.mapPoint(pointId);
+      if (point == nullptr) continue;
+      weighted += map.weightedObservations(pointId) >= 3 ? 1 : 0;
+      plain += point->observations.size() >= 3 ? 1 : 0;
+    }
+    ASSERT_GT(weighted, plain) << "the sequence must have points seen by exactly two stereo keyframes";
+
+    std::vector<orb::MapPointId> framePoints(frame.keypoints.size());
+    const orb::LocalMap local = orb::buildLocalMap(map, frame, keyFrame.tcw, framePoints, newest, params);
+    EXPECT_EQ(local.reference, newest);
+    EXPECT_EQ(local.referenceMatches, weighted);
   });
 }

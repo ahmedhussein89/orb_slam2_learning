@@ -42,6 +42,13 @@ struct Setup final {
 /// Everything the frame loop needs and keeps: load, rectify, (build a frame, track), optionally hand the result to the
 /// window. The same `processFrame` serves the plain loop and the worker thread of --show, so the output is the same.
 class Pipeline final {
+  static TrackerParams trackerParams(const Options& options) {
+    TrackerParams params;
+    params.localBa = options.localBa;
+    params.localMapping = options.localMapping;
+    return params;
+  }
+
  public:
   const Options& opts;          ///< Not owned; must outlive the pipeline.
   const Setup& setup;           ///< Not owned; must outlive the pipeline.
@@ -51,7 +58,7 @@ class Pipeline final {
   /// @param loaded Result of `loadSetup`.
   /// @param showSession The window, or null.
   Pipeline(const Options& options, const Setup& loaded, ShowSession* showSession)
-      : opts(options), setup(loaded), show(showSession) {}
+      : opts(options), setup(loaded), show(showSession), tracker(trackerParams(options)) {}
 
   /// Handles frame `frameIndex`. The error is the message to log; the caller stops the loop on it.
   /// @pre Frames are processed in order, from one thread at a time.
