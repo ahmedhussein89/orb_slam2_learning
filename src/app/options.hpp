@@ -30,6 +30,7 @@ struct Options final {
   bool track = false;
   bool localBa = false;       ///< --local-ba: run local BA after each keyframe insertion (with --track).
   bool localMapping = false;  ///< --local-mapping: run the full single-thread local mapping step (with --track).
+  bool threaded = false;      ///< --threaded: local mapping on its own thread (with --local-mapping).
   bool loopClosing = false;   ///< --loop-closing: close loops after each keyframe (with --local-mapping and --vocab).
   std::filesystem::path
       vocabPath;              ///< --vocab: ORBvoc.txt or its binary form (with --track). Empty = no relocalization.

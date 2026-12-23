@@ -1,5 +1,6 @@
 #include "tracking/tracker.hpp"
 
+#include "mapping/local_mapper.hpp"
 #include "mapping/local_mapping.hpp"
 #include "tracking/motion_model.hpp"
 
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <cassert>
 #include <map>
+#include <memory>
 #include <span>
 #include <tuple>
 #include <utility>
@@ -95,7 +97,8 @@ bool needNewKeyFrame(const KeyFrameDecisionInput& input, const KeyFrameDecisionP
       input.trackedClose < params.maxTrackedClose && input.nonTrackedClose > params.minNonTrackedClose;
   const bool weakTracking =
       static_cast<double>(input.inliers) < params.referenceRatio * static_cast<double>(input.referenceMatches);
-  return (weakTracking || needClose) && input.inliers > params.minInliers;
+  const bool mapperAccepts = input.mapperIdle || input.mapperQueue < params.maxQueuedKeyFrames;
+  return (weakTracking || needClose) && input.inliers > params.minInliers && mapperAccepts;
 }
 
 TrackAttempt trackFromPose(const SearchPoints& points, const Frame& frame, const Sophus::SE3d& initialTcw, float radius,
@@ -667,6 +670,24 @@ KeyFrameId insertKeyFrame(Map& map, const Frame& frame, const Sophus::SE3d& tcw,
   return keyFrame;
 }
 
+Tracker::Tracker(const TrackerParams& params) : settings(params), loopCloser(params.loopClosingParams) {
+  if (settings.threaded && settings.localMapping) {
+    if (settings.loopClosing) {
+      spdlog::warn("threaded local mapping: loop closing is not supported in this mode and stays off");
+      settings.loopClosing = false;
+    }
+    mapper = std::make_unique<LocalMapper>(sharedMap, settings.localMappingParams);
+  }
+}
+
+Tracker::~Tracker() = default;
+
+void Tracker::finish() const {
+  if (mapper) {
+    mapper->waitIdle();
+  }
+}
+
 TrackingResult Tracker::track(const Frame& frame) {
   ++frameSerial;
   const TrackingResult result =
@@ -800,6 +821,9 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
   });
   if (lostFrames > settings.maxLostFrames && !keepMap) {
     spdlog::warn("frame {}: lost for {} frames, dropping the map", frameSerial, lostFrames);
+    if (mapper) {
+      mapper->waitIdle();  // nothing may work on the map that is dropped
+    }
     sharedMap.write([](Map& map) { map.clear(); });
     loopCloser = LoopClosing(settings.loopClosingParams);  // its keyframe IDs are stale now
     referenceKeyFrame = {};
@@ -834,7 +858,9 @@ RelocalizationResult Tracker::relocalizeFrame(const Frame& frame) const {
 }
 
 void Tracker::runLocalMapping(KeyFrameId keyFrame) {
-  if (settings.localMapping) {
+  if (mapper) {
+    mapper->insertKeyFrame(keyFrame);  // queued; also aborts the BA of the keyframe being processed
+  } else if (settings.localMapping) {
     const LocalMappingStats stats = processKeyFrame(sharedMap, keyFrame, settings.localMappingParams);
     spdlog::debug(
         "local mapping: {} points culled, {} triangulated, {} merged, {} fused observations, BA {} ({} poses, {} "
@@ -917,7 +943,17 @@ bool Tracker::acceptFrame(const Frame& frame, const Sophus::SE3d& tcw, std::vect
       ++input.nonTrackedClose;
     }
   }
-  const bool insert = needNewKeyFrame(input, settings.keyFrame);
+  bool insert = needNewKeyFrame(input, settings.keyFrame);
+  if (mapper) {
+    // The original's rule: wanted but local mapping is busy -> abort its BA, insert only if the queue is short.
+    const bool wanted = insert;
+    input.mapperIdle = mapper->acceptKeyFrames();
+    input.mapperQueue = mapper->queueSize();
+    insert = needNewKeyFrame(input, settings.keyFrame);
+    if (wanted && !input.mapperIdle) {
+      mapper->interruptBa();
+    }
+  }
   if (insert) {
     auto bow = transformFrame(frame);
     auto [keyFrame, keyFramePoints] = sharedMap.write([&](Map& map) {

@@ -31,6 +31,11 @@ std::expected<Options, int> parseOptions(std::span<char* const> args) {
                "With --track: run the full local mapping step on each new keyframe (point and keyframe culling, "
                "triangulation, fusion, local BA; single thread, off by default; supersedes --local-ba)")
       ->needs("--track");
+  app.add_flag("--threaded", options.threaded,
+               "With --local-mapping: run local mapping on its own thread (the tracker queues keyframes and goes on). "
+               "Not deterministic: compare the median of 5 runs. Off by default (single thread). Loop closing is "
+               "ignored in this mode")
+      ->needs("--local-mapping");
   app.add_option("--vocab", options.vocabPath,
                  "With --track: bag-of-words vocabulary (ORBvoc.txt, or the binary file of vocab_convert). Keyframes "
                  "get a bag of words and a lost tracker relocalizes (off without it)")

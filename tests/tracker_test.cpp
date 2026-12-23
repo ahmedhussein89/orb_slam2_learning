@@ -13,12 +13,14 @@
 #include <Eigen/Core>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -114,6 +116,21 @@ TEST(KeyFrameDecision, NeverWithFifteenInliersOrFewer) {
       orb::needNewKeyFrame({.trackedClose = 10, .nonTrackedClose = 300, .inliers = 15, .referenceMatches = 100}));
   EXPECT_TRUE(
       orb::needNewKeyFrame({.trackedClose = 10, .nonTrackedClose = 300, .inliers = 16, .referenceMatches = 100}));
+}
+
+TEST(KeyFrameDecision, ABusyLocalMappingThreadAcceptsOnlyAShortQueue) {
+  const orb::KeyFrameDecisionInput wanted{.trackedClose = 10, .nonTrackedClose = 300, .inliers = 200};
+  EXPECT_TRUE(orb::needNewKeyFrame(wanted));  // idle (the single-thread case)
+  orb::KeyFrameDecisionInput busy = wanted;
+  busy.mapperIdle = false;
+  busy.mapperQueue = 2;
+  EXPECT_TRUE(orb::needNewKeyFrame(busy));  // original: stereo inserts while fewer than 3 wait
+  busy.mapperQueue = 3;
+  EXPECT_FALSE(orb::needNewKeyFrame(busy));
+  busy.mapperQueue = 0;
+  EXPECT_TRUE(orb::needNewKeyFrame(busy));  // busy with an empty queue: still short
+  // Not wanted stays not wanted whatever local mapping does.
+  EXPECT_FALSE(orb::needNewKeyFrame({.trackedClose = 500, .nonTrackedClose = 0, .inliers = 200, .mapperIdle = false}));
 }
 
 // ---- Map initialization and new points ---------------------------------------------------------------------------
@@ -745,4 +762,79 @@ TEST(Relocalization, ATinyMapIsStillDroppedWhenTrackingIsLostForTooLong) {
   const orb::Frame blank = sequence.blankFrame(4);
   for (int k = 0; k < 4; ++k) tracker.track(blank);
   EXPECT_EQ(tracker.state(), orb::TrackingState::notInitialized);
+}
+
+// ---- Local mapping on its own thread ----------------------------------------------------------------------------
+
+TEST(Threaded, TracksTheSequenceWhileLocalMappingRunsOnItsThreadAndTheMapStaysConsistent) {
+  const PlaneSequence sequence;
+  orb::TrackerParams params;
+  params.keyFrame.maxTrackedClose = 1000000;  // a keyframe whenever there are enough untracked close points
+  params.localMapping = true;
+  params.threaded = true;
+  orb::Tracker tracker(params);
+
+  // The viewer's side: a reader that takes the shared lock all the time while tracking and mapping write.
+  std::atomic<bool> readerRuns{true};
+  std::atomic<int> violations{0};
+  std::atomic<int> reads{0};
+  std::thread reader([&] {
+    while (readerRuns.load()) {
+      tracker.map().read([&](const orb::Map& map) {
+        if (!map.invariantViolations().empty()) violations.fetch_add(1);
+        reads.fetch_add(1);
+      });
+      std::this_thread::yield();
+    }
+  });
+
+  constexpr int kFrames = 14;
+  for (int k = 0; k < kFrames; ++k) {
+    const orb::TrackingResult result = tracker.track(sequence.frame(k, 0.02));
+    ASSERT_EQ(result.state, orb::TrackingState::ok) << "frame " << k;
+    EXPECT_NEAR(result.tcw.inverse().translation().x(), 0.02 * k, 0.03) << "frame " << k;
+  }
+  tracker.finish();
+  readerRuns = false;
+  reader.join();
+
+  EXPECT_EQ(violations.load(), 0);
+  EXPECT_GT(reads.load(), 0);
+  tracker.map().read([](const orb::Map& map) {
+    const std::vector<std::string> broken = map.invariantViolations();
+    EXPECT_TRUE(broken.empty()) << (broken.empty() ? std::string{} : broken.front());
+    EXPECT_GE(map.keyFrames().size(), 3U);
+    EXPECT_GT(map.mapPoints().size(), 100U);
+  });
+}
+
+TEST(Threaded, FinishWaitsForTheQueueAndSingleThreadModeHasNothingToWaitFor) {
+  const PlaneSequence sequence;
+  orb::TrackerParams params;
+  params.keyFrame.maxTrackedClose = 1000000;
+  params.localMapping = true;
+  orb::Tracker single(params);  // `finish` is a no-op without the thread
+  single.track(sequence.frame(0));
+  single.finish();
+
+  params.threaded = true;
+  orb::Tracker tracker(params);
+  for (int k = 0; k < 6; ++k) tracker.track(sequence.frame(k, 0.02));
+  tracker.finish();
+  tracker.map().read([](const orb::Map& map) { EXPECT_TRUE(map.invariantViolations().empty()); });
+}
+
+TEST(Threaded, FlagWithoutLocalMappingDoesNothingAndLoopClosingIsSwitchedOff) {
+  const PlaneSequence sequence;
+  orb::TrackerParams params;
+  params.threaded = true;  // no localMapping: nothing to put on a thread
+  orb::Tracker tracker(params);
+  EXPECT_EQ(tracker.track(sequence.frame(0)).state, orb::TrackingState::ok);
+  tracker.finish();
+
+  params.localMapping = true;
+  params.loopClosing = true;  // ignored in threaded mode (needs a vocabulary anyway)
+  orb::Tracker threaded(params);
+  EXPECT_EQ(threaded.track(sequence.frame(0)).state, orb::TrackingState::ok);
+  threaded.finish();
 }

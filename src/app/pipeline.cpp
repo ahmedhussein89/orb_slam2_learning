@@ -217,6 +217,7 @@ std::expected<void, std::string> Pipeline::finish() const {
   const double perFrame = processed > 0 ? 1.0 / static_cast<double>(processed) : 0.0;
   spdlog::info("tracked {} of {} frames ({} without pose), mean per frame: {:.1f} ms buildFrame, {:.1f} ms tracking",
                trajectory.size(), processed, nLost, buildMs * perFrame, trackMs * perFrame);
+  tracker.finish();  // the local mapping thread (--threaded) may still be working on the last keyframes
   const auto [nKeyFrames, nPoints] =
       tracker.map().read([](const Map& map) { return std::pair{map.keyFrames().size(), map.mapPoints().size()}; });
   if (!opts.vocabPath.empty()) {
