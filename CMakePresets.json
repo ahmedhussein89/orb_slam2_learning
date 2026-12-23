@@ -223,7 +223,12 @@
       "environment": { "TSAN_OPTIONS": "suppressions=${sourceDir}/tools/ci/tsan.supp" }
     },
     { "name": "clang-asan", "inherits": "base", "configurePreset": "clang-asan" },
-    { "name": "clang-tsan", "inherits": "base", "configurePreset": "clang-tsan" },
+    {
+      "name": "clang-tsan",
+      "inherits": "base",
+      "configurePreset": "clang-tsan",
+      "environment": { "TSAN_OPTIONS": "suppressions=${sourceDir}/tools/ci/tsan.supp" }
+    },
     { "name": "gcc-coverage", "inherits": "base", "configurePreset": "gcc-coverage" },
     { "name": "clang-coverage", "inherits": "base", "configurePreset": "clang-coverage" }
   ],

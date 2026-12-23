@@ -49,9 +49,10 @@ else()
   endif()
   list(JOIN _orb_san_list "," _orb_san_arg)
   # no-recover: the first report fails the test instead of scrolling past.
-  # thread builds use -O0: GCC 15 at -O1 raises false -Wnull-dereference inside Eigen/Ceres templates (not our code).
+  # GCC thread builds use -O0: GCC at -O1 raises false -Wnull-dereference inside Eigen/Ceres templates (not our code;
+  # seen with GCC 15 locally, CI uses GCC 14). Clang does not need it.
   set(_orb_san_opt -O1)
-  if(ORB_SANITIZE STREQUAL "thread")
+  if(ORB_SANITIZE STREQUAL "thread" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     set(_orb_san_opt -O0)
   endif()
   add_compile_options(-fsanitize=${_orb_san_arg} -fno-sanitize-recover=all -fno-omit-frame-pointer ${_orb_san_opt} -g)

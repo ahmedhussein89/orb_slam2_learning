@@ -302,9 +302,9 @@ class SharedMap {
 ### Threads and cancellation
 
 - Workers run on `std::jthread` and stop through `std::stop_token`.
-- The original "abort BA" flag becomes a `std::stop_token` passed into `local_ba`. Tracking requests a stop when it has a new keyframe.
+- The original "abort BA" flag becomes a `std::stop_token` passed into `local_ba`. Tracking requests a stop when it has a new keyframe. The same token is the backlog signal (`CheckNewKeyFrames`): once it fires, fusion, BA and keyframe culling of the keyframe in progress are skipped. A stopped BA still applies its partial result. Shutdown drops the queued keyframes.
 - Keyframe queue: Tracking → LocalMapping → LoopClosing.
-- `AcceptKeyFrames` flag: Tracking asks LocalMapping before inserting a keyframe.
+- `AcceptKeyFrames` flag: Tracking asks LocalMapping before inserting a keyframe. A busy mapper takes a keyframe only for a strong reason (inliers below 0.25 of the reference, the close-point condition, or max frames since the last keyframe) and only while fewer than 3 wait.
 - Tracking's own map writes are small (visibility counters, the new keyframe). They are batched into one `apply` per frame.
 
 ### Viewer snapshots
@@ -387,7 +387,7 @@ GlobalBA thread: global_ba → merge into map (apply)
 | One map lock may stall Tracking while a large `apply` runs (loop correction). | Tracking misses its frame budget. | **To measure** with Tracy. Split locks only if the measurement shows a real stall. |
 | Global BA merge is the hardest delta. Keyframes created while GBA runs are not in the GBA result. | Wrong poses after merge if done naively. | Propagate the correction to new keyframes through the spanning tree (child pose relative to corrected parent), and correct new points through their reference keyframe. Design this carefully before Phase 9. |
 | Every map access must handle stale IDs. | Same burden as the old "bad" flag. A missed check means using a wrong object. | `get` returns `nullptr` for stale IDs. Tests for delete-then-lookup. |
-| Partial results after a stop. | `local_ba` stopped early returns a partial result. | Decide whether to apply it. Check what the original does. |
+| Partial results after a stop. | `local_ba` stopped early returns a partial result. | **Decided:** local mapping applies it, as the original does (it skips round 2 and still writes back the poses, points and outliers it has). The solver ends with `SOLVER_TERMINATE_SUCCESSFULLY` so Ceres keeps the iterate. Global BA still discards a stopped result (the original does too). |
 | Premature SoA for map objects. | Harder code with no proven gain. | Keep AoS in the slot maps. Measure with Google Benchmark first. |
 | Determinism with threads. | Thread interleaving changes the order of applies. | Determinism is promised only in single-thread mode. Multi-thread results: median of 5 runs. |
 | Mixing up the slot ID and the serial. | Wrong order or wrong markers after slot reuse. Bugs show up only after deletions. | Distinct strong types for IDs and serials. No implicit conversion between them. |
