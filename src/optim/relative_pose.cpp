@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <iterator>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -78,7 +79,7 @@ ReprojectionCost costOf(const RelativePoseMatch& match, const PinholeStereo& cam
 double chi2Of(const ReprojectionCost& cost, const Sophus::SE3d& t12) {
   const Eigen::Vector3d pc = cost.forward ? t12 * cost.point : t12.inverse() * cost.point;
   if (pc.z() <= 0.0) {
-    return INFINITY;
+    return std::numeric_limits<double>::infinity();
   }
   const double du = (cost.cam.fx * pc.x() / pc.z()) + cost.cam.cx - cost.uv.x();
   const double dv = (cost.cam.fy * pc.y() / pc.z()) + cost.cam.cy - cost.uv.y();
@@ -119,7 +120,7 @@ RelativePoseResult optimizeRelativePose(std::span<const RelativePoseMatch> match
                                         const Sophus::SE3d& initial, const RelativePoseParams& params) {
   RelativePoseResult result;
   result.t12 = initial;
-  result.inliers.assign(matches.size(), false);
+  result.inliers = std::vector<bool>(matches.size(), false);
   std::vector<bool> active(matches.size(), true);
 
   // Round 1 on everything, then drop what the refined pose does not explain, round 2 on the rest (10 iterations after

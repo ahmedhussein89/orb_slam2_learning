@@ -8,10 +8,29 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
+#include <optional>
 #include <random>
+#include <string>
 #include <vector>
 
 namespace bowtest {
+
+// std::getenv is deprecated (C4996, an error here) on MSVC, so read the variable through _dupenv_s there.
+inline std::optional<std::string> envVar(const char* name) {
+#ifdef _MSC_VER
+  char* buffer = nullptr;
+  std::size_t size = 0;
+  if (_dupenv_s(&buffer, &size, name) != 0 || buffer == nullptr) return std::nullopt;
+  std::string value(buffer);
+  std::free(buffer);
+  return value;
+#else
+  const char* value = std::getenv(name);
+  if (value == nullptr) return std::nullopt;
+  return std::string(value);
+#endif
+}
 
 constexpr int kBranching = 3;
 constexpr int kLevels = 3;

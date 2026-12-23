@@ -212,9 +212,9 @@ TEST(Vocabulary, RejectsBrokenTrees) {
 
 // Needs the real ORBvoc.txt: ORB_VOCAB_PATH=/path/to/ORBvoc.txt ctest -R RealVocabulary
 TEST(Vocabulary, RealVocabularyLoadsAndSelfScoreIsOne) {
-  const char* path = std::getenv("ORB_VOCAB_PATH");
-  if (path == nullptr) GTEST_SKIP() << "ORB_VOCAB_PATH is not set";
-  const auto voc = orb::Vocabulary::loadText(path);
+  const auto path = bowtest::envVar("ORB_VOCAB_PATH");
+  if (!path) GTEST_SKIP() << "ORB_VOCAB_PATH is not set";
+  const auto voc = orb::Vocabulary::loadText(*path);
   ASSERT_TRUE(voc.has_value()) << voc.error().message;
   EXPECT_EQ(voc->branching(), 10);
   EXPECT_EQ(voc->levels(), 6);

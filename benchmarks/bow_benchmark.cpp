@@ -10,7 +10,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <random>
+#include <string>
 #include <vector>
 
 namespace {
@@ -39,11 +41,27 @@ orb::Vocabulary syntheticVocabulary(int branching, int levels) {
   return std::move(*orb::Vocabulary::fromNodes(branching, levels, 0, 0, nodes));
 }
 
+// std::getenv is deprecated (C4996, an error here) on MSVC, so read the variable through _dupenv_s there.
+std::optional<std::string> envVar(const char* name) {
+#ifdef _MSC_VER
+  char* buffer = nullptr;
+  std::size_t size = 0;
+  if (_dupenv_s(&buffer, &size, name) != 0 || buffer == nullptr) return std::nullopt;
+  std::string value(buffer);
+  std::free(buffer);
+  return value;
+#else
+  const char* value = std::getenv(name);
+  if (value == nullptr) return std::nullopt;
+  return std::string(value);
+#endif
+}
+
 const orb::Vocabulary& vocabulary() {
   static const orb::Vocabulary voc = [] {
-    if (const char* path = std::getenv("ORB_VOCAB_PATH")) {
-      const bool binary = std::filesystem::path(path).extension() == ".bin";
-      auto loaded = binary ? orb::Vocabulary::loadBinary(path) : orb::Vocabulary::loadText(path);
+    if (const auto path = envVar("ORB_VOCAB_PATH")) {
+      const bool binary = std::filesystem::path(*path).extension() == ".bin";
+      auto loaded = binary ? orb::Vocabulary::loadBinary(*path) : orb::Vocabulary::loadText(*path);
       if (loaded) return std::move(*loaded);
     }
     return syntheticVocabulary(10, 4);
