@@ -520,7 +520,7 @@ Keyframe = a selected frame stored in the map. Covisibility graph = keyframes li
   - [x] Mean viewing direction (normal).
   - [x] Valid distance range (scale invariance), plus the predicted pyramid level.
 - [x] **[YOU]** Covisibility graph: weights = shared points, mirrored edges (`Map::updateCovisibility`), best-N query (`Map::bestCovisibleKeyFrames`).
-- [ ] **[YOU]** Spanning tree.
+- [x] **[YOU]** Spanning tree (`KeyFrame::parent` / `children`, `Map::spanningTreeRoot`; parent set at the first `updateCovisibility`, children re-attached on `eraseKeyFrame`; checked by `invariantViolations`; `LoopClosing` / essential graph use it).
 - [x] **[YOU]** `TrackLocalMap`: match against the local map, then motion-only BA (`buildLocalMap` + `trackLocalMap`, `src/tracking`).
 - [x] **[YOU]** Stereo keyframe decision: fewer than 100 tracked close points **and** more than 70 new close points could be created (`needNewKeyFrame`; new keyframes get map points from stereo depth, `insertKeyFrame`).
   - Real data, V1_01_easy, full run, gcc-release, single thread, no local mapping yet (`stereo_euroc --track`, then `tools/eval/ate.py`): 2912 / 2912 frames tracked, **ATE RMSE 0.0393 m** (mean 0.0363, median 0.0351, max 0.0888), track length 58.00 m against 58.56 m ground truth; 67 keyframes, 22297 map points at the end; about 2.1 ms per frame in `Tracker::track`. (Phase 4 VO with `VoMap`, same run: 2912 / 2912, RMSE 0.1361 m.)
@@ -541,8 +541,8 @@ Keyframe = a selected frame stored in the map. Covisibility graph = keyframes li
   - [x] Map updates follow read → compute → apply: copy a small problem out under a shared lock, run the pure kernel with no lock held, then apply the result under an exclusive lock, skipping stale IDs. (`SharedMap::read` / `write`; the tracker reads the last-frame points and the local map, computes without the lock, and writes only keyframe insertions.)
   - [x] Two-way observation sync: changed only through `Map` functions; debug check `Map::invariantViolations` with gtests (`tests/map_test.cpp`).
 - [x] **[AGENT]** Generic `SlotMap<T>` container with generational IDs, plus gtests (insert, erase, stale-ID lookup, stable iteration order). (`src/core/slot_map.hpp`, `tests/slot_map_test.cpp`)
-- [ ] **[AGENT]** Google Benchmark: local BA problem size vs time.
-- [ ] **[AGENT]** Script to run all MH and V1 sequences and collect ATE.
+- [x] **[AGENT]** Google Benchmark: local BA problem size vs time. (`benchmarks/local_ba_benchmark.cpp`)
+- [x] **[AGENT]** Script to run all MH and V1 sequences and collect ATE. (`tools/eval/run_ate_table.py`)
 
 **Exit criteria**
 
