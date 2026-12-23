@@ -37,6 +37,15 @@ It applies the same conversion and an SE(3) alignment without scale, like `evo_a
 
 Alternative for the ground truth, if evo is installed: `evo_traj euroc data.csv --save_as_tum`.
 
+## Median ATE table
+
+```bash
+python3 tools/eval/run_ate_table.py --runs 5 --extra-args "--local-mapping --vocab ORBvoc.bin --loop-closing"   # all sequences in --data
+python3 tools/eval/run_ate_table.py --sequences V1_01 V1_02 --dry-run                        # print commands only
+```
+
+Runs `stereo_euroc` N times per sequence (defaults: `--exe ../build/gcc-release/src/app/stereo_euroc`, `--data /home/wow2006/source/orb_slam2/data/euroc`, `--out ../build/ate_runs`), computes ATE with `ate.py` and prints a markdown table: per-run RMSE, median, fail count, paper value (Table II, override with `--paper V1_01=0.04`) and the ratio. A run with no trajectory is `fail` and left out of the median.
+
 ## The frame gotcha
 
 - Ground truth is in the IMU body frame (Vicon world).
