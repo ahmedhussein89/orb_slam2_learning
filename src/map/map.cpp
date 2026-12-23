@@ -289,7 +289,11 @@ void Map::detachFromTree(KeyFrameId handle) {
     std::size_t bestOrphan = 0;
     KeyFrameId bestParent;
     for (std::size_t i = 0; i < orphans.size(); ++i) {
-      for (const CovisibilityEdge& edge : keyFrameArena.get(orphans[i])->covisibility) {
+      const KeyFrame* orphan = keyFrameArena.get(orphans[i]);
+      if (orphan == nullptr) {
+        continue;
+      }
+      for (const CovisibilityEdge& edge : orphan->covisibility) {
         if (edge.weight > bestWeight && std::ranges::contains(candidates, edge.keyFrame)) {
           bestWeight = edge.weight;
           bestOrphan = i;
@@ -430,9 +434,9 @@ void Map::checkSpanningTree(std::vector<std::string>& out) const {
     // Walk up: a tree reaches its root (or a keyframe without a parent) in fewer steps than there are keyframes.
     KeyFrameId current = handle;
     std::size_t steps = 0;
-    while (steps <= keyFrameArena.size() && keyFrameArena.contains(current) &&
-           keyFrameArena.get(current)->parent.valid()) {
-      current = keyFrameArena.get(current)->parent;
+    for (const KeyFrame* node = keyFrameArena.get(current);
+         steps <= keyFrameArena.size() && node != nullptr && node->parent.valid(); node = keyFrameArena.get(current)) {
+      current = node->parent;
       ++steps;
     }
     if (steps > keyFrameArena.size()) {
