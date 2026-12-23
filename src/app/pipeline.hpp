@@ -55,15 +55,17 @@ class Pipeline final {
   }
 
  public:
-  const Options& opts;          ///< Not owned; must outlive the pipeline.
-  const Setup& setup;           ///< Not owned; must outlive the pipeline.
-  ShowSession* show = nullptr;  ///< Not owned. Null without --show.
-
   /// @param options Parsed options.
   /// @param loaded Result of `loadSetup`.
   /// @param showSession The window, or null.
   Pipeline(const Options& options, const Setup& loaded, ShowSession* showSession)
       : opts(options), setup(loaded), show(showSession), tracker(trackerParams(options, loaded)) {}
+
+  /// Number of frames the loop processes (`Setup::nFrames`).
+  [[nodiscard]] std::size_t frameCount() const { return setup.nFrames; }
+
+  /// True when --autoplay is set (the window starts playing instead of paused).
+  [[nodiscard]] bool autoplay() const { return opts.autoplay; }
 
   /// Handles frame `frameIndex`. The error is the message to log; the caller stops the loop on it.
   /// @pre Frames are processed in order, from one thread at a time.
@@ -73,6 +75,10 @@ class Pipeline final {
   [[nodiscard]] std::expected<void, std::string> finish() const;
 
  private:
+  const Options& opts;          ///< Not owned; must outlive the pipeline.
+  const Setup& setup;           ///< Not owned; must outlive the pipeline.
+  ShowSession* show = nullptr;  ///< Not owned. Null without --show.
+
   /// Rectifies and validates the raw pair of frame `frameIndex` and adds the rectification time to the totals. The
   /// error names the frame.
   /// @param images Raw pair as loaded.

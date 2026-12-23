@@ -1,23 +1,45 @@
 #include "app/pipeline.hpp"
 
 #include "app/frame_stats.hpp"
+#include "app/options.hpp"
+#include "bow/vocabulary.hpp"
 #include "core/config.hpp"
+#include "core/playback_gate.hpp"
+#include "features/orb_extractor.hpp"
 #include "io/depth_overlay.hpp"
+#include "io/euroc_loader.hpp"
 #include "io/session_file.hpp"
+#include "io/stereo_rectifier.hpp"
+#include "io/tum_writer.hpp"
+#include "map/frame.hpp"
+#include "map/keyframe.hpp"
+#include "map/map.hpp"
+#include "tracking/tracker.hpp"
 
+#include <opencv2/core.hpp>
+#include <opencv2/core/hal/interface.h>
+#include <opencv2/core/types.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <format>
+#include <memory>
+#include <ratio>
+#include <stop_token>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace orb::app {
 
@@ -167,7 +189,7 @@ std::expected<Setup, std::string> loadSetup(const Options& opts) {
 
 std::expected<void, std::string> Pipeline::processFrame(std::size_t frameIndex) {
   assert(frameIndex < setup.nFrames);
-  const orb::StereoPairPaths& stereoPaths = setup.pairs[frameIndex];
+  const orb::StereoPairPaths& stereoPaths = setup.pairs.at(frameIndex);
 
   const auto stereoImages = orb::load_stereo_images(stereoPaths);
   if (!stereoImages) {
@@ -232,10 +254,10 @@ std::expected<void, std::string> Pipeline::finish() const {
     finalTrajectory = tracker.map().read([&](const Map& map) {
       std::vector<TimedPose> poses = trajectory;
       for (std::size_t i = 0; i < tracked.size() && i < poses.size(); ++i) {
-        const auto resolved = map.resolveReference(tracked[i].reference);
+        const auto resolved = map.resolveReference(tracked.at(i).reference);
         const KeyFrame* alive = resolved ? map.keyFrame(resolved->alive) : nullptr;
         if (alive != nullptr) {
-          poses[i].pose = (tracked[i].tcr * resolved->trelative * alive->tcw).inverse();
+          poses.at(i).pose = (tracked.at(i).tcr * resolved->trelative * alive->tcw).inverse();
         }
       }
       return poses;
@@ -339,7 +361,7 @@ void Pipeline::track(std::size_t frameIndex, std::int64_t timestampNs, const Fra
 }
 
 bool runPlain(Pipeline& pipeline) {
-  for (std::size_t index = 0; index < pipeline.setup.nFrames; ++index) {
+  for (std::size_t index = 0; index < pipeline.frameCount(); ++index) {
     if (const auto done = pipeline.processFrame(index); !done) {
       spdlog::error("{}", done.error());
       return false;
@@ -352,10 +374,10 @@ bool runPlain(Pipeline& pipeline) {
 /// frame, then waits on the gate (paused at the start: Step or Play advances). Closing the window requests a stop,
 /// which wakes the worker wherever it waits; it is joined before the trajectory is written.
 bool runShown(Pipeline& pipeline, ShowSession& session) {
-  orb::PlaybackGate gate(pipeline.opts.autoplay);  // paused at the start unless --autoplay
-  bool failed = false;                             // written by the worker, read after join()
+  orb::PlaybackGate gate(pipeline.autoplay());  // paused at the start unless --autoplay
+  bool failed = false;                          // written by the worker, read after join()
   std::jthread worker([&](const std::stop_token& stop) {
-    const std::size_t nFrames = pipeline.setup.nFrames;
+    const std::size_t nFrames = pipeline.frameCount();
     for (std::size_t index = 0; index < nFrames && !stop.stop_requested(); ++index) {
       if (const auto done = pipeline.processFrame(index); !done) {
         spdlog::error("{}", done.error());
