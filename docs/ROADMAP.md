@@ -559,13 +559,13 @@ Keyframe = a selected frame stored in the map. Covisibility graph = keyframes li
 
 **Tasks**
 
-- [ ] **[YOU]** `LocalMapping` on `std::jthread` with `std::stop_token`.
-- [ ] **[YOU]** Keyframe queue between Tracking and LocalMapping.
-- [ ] **[YOU]** `AcceptKeyFrames` flag (Tracking asks before inserting).
-- [ ] **[YOU]** Abort-BA signal: the `std::stop_token` passed into local BA (stop local BA when a new keyframe arrives).
-- [ ] **[YOU]** One `std::shared_mutex` on the `Map`. Readers: tracking's local-map extraction and the viewer snapshot. Writers: the `apply(...)` calls. No per-object mutexes.
-- [ ] **[YOU]** Keep the single-thread mode as a build/run option.
-- [ ] **[AGENT]** TSan CI job (Linux only; MSVC has no TSan).
+- [x] **[YOU]** `LocalMapping` on `std::jthread` with `std::stop_token`. (`LocalMapper`, `src/mapping/local_mapper.*`, tests `local_mapper_test.cpp`; written by an agent at the user's request, not yet reviewed by the user. The thread starts in the constructor, runs `processKeyFrame` for each queued keyframe and is stopped and joined in the destructor. Wired in `Tracker` behind `TrackerParams::threaded` / `stereo_euroc --track --local-mapping --threaded`; `Tracker::finish()` waits for the queue.)
+- [x] **[YOU]** Keyframe queue between Tracking and LocalMapping. (`LocalMapper::insertKeyFrame`: FIFO under one small mutex, which is never held together with the map lock.)
+- [x] **[YOU]** `AcceptKeyFrames` flag (Tracking asks before inserting). (`LocalMapper::acceptKeyFrames` = queue empty and idle; `needNewKeyFrame` takes `mapperIdle` / `mapperQueue`: when local mapping is busy a wanted keyframe is inserted only while fewer than 3 wait, as the original does for stereo.)
+- [x] **[YOU]** Abort-BA signal: the `std::stop_token` passed into local BA (stop local BA when a new keyframe arrives). (One stop source per keyframe: fired by `insertKeyFrame`, by `interruptBa` (the tracker calls it when it wants a keyframe but the mapper is busy), at the start if more keyframes already wait, and when the worker stops. A cancelled BA is not applied; the other stages still run.)
+- [x] **[YOU]** One `std::shared_mutex` on the `Map`. Readers: tracking's local-map extraction and the viewer snapshot. Writers: the `apply(...)` calls. No per-object mutexes. (This is `SharedMap` from Phase 6: every access in tracking, mapping and the viewer goes through `read` / `write`; the new thread adds no lock on the map. Test `Threaded.*` runs a reader thread that takes the shared lock all the time while tracking and mapping write.)
+- [x] **[YOU]** Keep the single-thread mode as a build/run option. (Default: `threaded = false`, nothing changes. Runtime option, not a build option. In threaded mode loop closing is switched off (it needs the map at rest; Phase 9 gives it its thread). Results are not deterministic: median of 5 runs.)
+- [x] **[AGENT]** TSan CI job (Linux only; MSVC has no TSan).
 
 **Exit criteria**
 
@@ -783,7 +783,7 @@ Phase 6 (map, keyframes, tracking against the local map; written by an agent at 
 - [ ] Multi-sequence ATE script
 
 ### Phase 7
-- [ ] TSan CI job (Linux only)
+- [x] TSan CI job (Linux only)
 
 ### Phase 8
 - [x] Frame-drop test harness

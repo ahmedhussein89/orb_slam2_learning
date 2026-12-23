@@ -35,7 +35,7 @@ ctest --preset msvc-debug
 - Triplets: `x64-windows-static-md` on Windows, `x64-linux` on Linux (set in the presets).
 - `builtin-baseline` in `vcpkg.json` is pinned. CI reads it to check out vcpkg at that commit. Change it deliberately and only with the user's approval.
 - Presets enable tests and benchmarks (CMake options `ORB_BUILD_TESTS` / `ORB_BUILD_BENCHMARKS` plus the matching vcpkg features in `VCPKG_MANIFEST_FEATURES`; keep both in step). Use `CMakeUserPresets.json` for local overrides.
-- CI (`.github/workflows/ci.yml`) runs configure, build and ctest for msvc-release, clang-cl-release, gcc-release, clang-release and linux-asan.
+- CI (`.github/workflows/ci.yml`) runs configure, build and ctest for msvc-release, clang-cl-release, gcc-release, clang-release, linux-asan and linux-tsan.
 - Coverage (Linux): `tools/coverage.sh gcc` or `tools/coverage.sh clang` runs the `gcc-coverage` / `clang-coverage` preset, then writes the report to `build/<preset>/coverage/`. The option is `ORB_ENABLE_COVERAGE` (`cmake/Coverage.cmake`; GCC `--coverage`, Clang `-fprofile-instr-generate -fcoverage-mapping`). Needs `gcovr` for gcc, `llvm-profdata`/`llvm-cov` for clang. MSVC and clang-cl are rejected at configure.
 
 ## Conventions
