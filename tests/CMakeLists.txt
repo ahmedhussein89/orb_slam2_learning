@@ -17,6 +17,7 @@ add_executable(orb_slam2_tests
   local_ba_adapter_test.cpp
   local_ba_integration_test.cpp
   local_ba_test.cpp
+  local_mapper_test.cpp
   local_mapping_test.cpp
   loop_closing_test.cpp
   loop_consistency_test.cpp

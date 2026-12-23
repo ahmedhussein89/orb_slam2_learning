@@ -2,6 +2,7 @@
 # compute -> apply steps over the map (docs/architecture.md section 4). `processKeyFrame` runs them in order.
 add_library(orb_slam2_mapping STATIC
   fusion.cpp
+  local_mapper.cpp
   local_ba_adapter.cpp
   local_mapping.cpp
   triangulation.cpp
