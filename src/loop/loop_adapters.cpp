@@ -49,13 +49,10 @@ double inverseSigma2(const KeyFrame& keyFrame, int octave) {
   return 1.0 / (scale * scale);
 }
 
-/// Parent in the spanning tree: the stored one if it is alive, else the strongest covisible keyframe that is older.
-std::optional<KeyFrameId> parentOf(const Map& map, const EssentialGraphContext& context, KeyFrameId id,
-                                   const KeyFrame& keyFrame) {
-  if (const auto stored = context.parents.find(id); stored != context.parents.end()) {
-    if (map.keyFrame(stored->second) != nullptr) {
-      return stored->second;
-    }
+/// Parent in the spanning tree (`KeyFrame::parent`), else the strongest covisible keyframe that is older.
+std::optional<KeyFrameId> parentOf(const Map& map, const KeyFrame& keyFrame) {
+  if (map.keyFrame(keyFrame.parent) != nullptr) {
+    return keyFrame.parent;
   }
   for (const CovisibilityEdge& edge : keyFrame.covisibility) {  // strongest first
     if (edge.serial < keyFrame.serial && map.keyFrame(edge.keyFrame) != nullptr) {
@@ -127,7 +124,7 @@ std::optional<EssentialGraphInput> buildEssentialGraphInput(const Map& map, cons
   // 2. Parents first (the covisibility edges skip tree edges), then the tree, earlier loop edges and covisibility.
   std::vector<std::optional<std::uint32_t>> parent(input.keyFrames.size());
   for (std::size_t k = 0; k < input.keyFrames.size(); ++k) {
-    const auto found = parentOf(map, context, input.keyFrames[k], *ordered.frames[k]);
+    const auto found = parentOf(map, *ordered.frames[k]);
     if (found) {
       parent[k] = indexOf.at(*found);
     }

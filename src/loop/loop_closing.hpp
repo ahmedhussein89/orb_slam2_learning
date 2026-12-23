@@ -105,10 +105,10 @@ class LoopClosing final {
   explicit LoopClosing(LoopClosingParams params = {})
       : settings(std::move(params)), consistency(settings.consistencyThreshold) {}
 
-  /// Runs the loop closing step for keyframe `keyFrame` (the newest one, after local mapping): records its spanning
-  /// tree parent, and, if the last loop is far enough in the past, detects and closes a loop. A stale ID does nothing.
-  /// The map needs the bag of words of the keyframes (`Map::setKeyFrameBow`). Not reentrant on the same map; one
-  /// instance per map (it remembers the loop edges, the consistency groups and the spanning tree parents).
+  /// Runs the loop closing step for keyframe `keyFrame` (the newest one, after local mapping): if the last loop is far
+  /// enough in the past, detects and closes a loop. A stale ID does nothing. The map needs the bag of words of the
+  /// keyframes (`Map::setKeyFrameBow`). Not reentrant on the same map; one instance per map (it remembers the loop
+  /// edges and the consistency groups).
   LoopClosingStats processKeyFrame(SharedMap& map, KeyFrameId keyFrame, std::stop_token stopToken = {});
 
   /// Number of loops closed so far.
@@ -125,7 +125,6 @@ class LoopClosing final {
   int keyFramesSeen = 0;  ///< Keyframes processed (the original's keyframe id of the current one + 1).
   int lastLoop = 0;       ///< `keyFramesSeen` when the last loop was closed.
   int closed = 0;
-  std::map<KeyFrameId, KeyFrameId> parents;                  ///< Spanning tree: first connection's best neighbor.
   std::vector<std::pair<KeyFrameId, KeyFrameId>> loopEdges;  ///< Closed loops: (current, loop keyframe).
 };
 

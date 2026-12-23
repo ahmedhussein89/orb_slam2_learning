@@ -462,7 +462,6 @@ void LoopClosing::correct(SharedMap& map, KeyFrameId currentId, const Detection&
   loop::EssentialGraphContext context{.current = currentId,
                                       .loopKeyFrame = detection.loopKeyFrame,
                                       .nonCorrected = plan.nonCorrected,
-                                      .parents = parents,
                                       .loopEdges = loopEdges,
                                       .loopConnections = std::move(loopConnections),
                                       .correctedReference = std::move(correctedBy)};
@@ -512,18 +511,9 @@ void LoopClosing::correct(SharedMap& map, KeyFrameId currentId, const Detection&
 
 LoopClosingStats LoopClosing::processKeyFrame(SharedMap& map, KeyFrameId keyFrame, std::stop_token stopToken) {
   LoopClosingStats stats;
-  // Spanning tree parent: the strongest covisible keyframe when the keyframe is first seen (the original's first
-  // connection). The first keyframe of the map is the root and is never a loop query.
-  const bool isRoot = map.write([&](Map& live) {
-    const KeyFrame* current = live.keyFrame(keyFrame);
-    if (current == nullptr) {
-      return true;
-    }
-    if (const std::vector<KeyFrameId> best = live.bestCovisibleKeyFrames(keyFrame, 1); !best.empty()) {
-      parents.emplace(keyFrame, best.front());
-      return false;
-    }
-    return true;
+  // The first keyframe of the map (the spanning tree root, no covisible keyframe) is never a loop query.
+  const bool isRoot = map.read([&](const Map& view) {
+    return view.keyFrame(keyFrame) == nullptr || view.bestCovisibleKeyFrames(keyFrame, 1).empty();
   });
   const int index = keyFramesSeen++;
   if (isRoot || index < lastLoop + settings.minKeyFramesBetweenLoops) {

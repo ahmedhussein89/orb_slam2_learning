@@ -29,8 +29,6 @@ struct EssentialGraphContext final {
   /// Pose of every keyframe BEFORE the correction: spanning tree, covisibility and earlier loop edges are measured on
   /// these (the drifted map is accurate locally).
   std::map<KeyFrameId, Sophus::SE3d> nonCorrected;
-  /// Spanning tree: keyframe -> parent. A missing or stale parent is replaced by the strongest older covisible one.
-  std::map<KeyFrameId, KeyFrameId> parents;
   /// Edges of earlier loops (both ends in the pair; stale ones are skipped).
   std::vector<std::pair<KeyFrameId, KeyFrameId>> loopEdges;
   /// New covisibility links that the fusion created between the two ends: keyframe -> (neighbor, weight). Measured on
