@@ -68,6 +68,12 @@ class Map final {
   /// neighbor, or the ID was never in this map.
   [[nodiscard]] std::optional<ResolvedReference> resolveReference(KeyFrameId reference) const;
 
+  /// Root of the spanning tree over the keyframes: the first keyframe added (see `KeyFrame::parent` / `children`). A
+  /// keyframe's parent is its strongest covisible neighbor at its first `updateCovisibility`; when a keyframe is erased
+  /// its children move to the covisible keyframe that they share the most points with (the original's rule), so the
+  /// tree stays connected. Invalid if the map has no keyframe (or the root was erased without children).
+  [[nodiscard]] KeyFrameId spanningTreeRoot() const { return treeRoot; }
+
   /// Goes up on every change of the map (for snapshot publishers: "did anything change?").
   [[nodiscard]] std::uint64_t revision() const { return mapRevision; }
 
@@ -83,7 +89,8 @@ class Map final {
 
   /// Debug check of the map invariants: observations agree on both sides, every ID in the map is live, every point has
   /// at least one observation and its reference keyframe among them, at most one observation per keyframe and point,
-  /// serials are unique, covisibility edges are mirrored with the same weight. Returns one message per violation
+  /// serials are unique, covisibility edges are mirrored with the same weight, spanning tree parents and children agree
+  /// and have no cycle. Returns one message per violation
   /// (empty = consistent). Cost: linear in the number of observations and edges.
   [[nodiscard]] std::vector<std::string> invariantViolations() const;
 
@@ -156,12 +163,19 @@ class Map final {
   /// Mutable lookup for the write functions (nullptr for a stale ID).
   KeyFrame* mutableKeyFrame(KeyFrameId handle) { return keyFrameArena.get(handle); }
   MapPoint* mutableMapPoint(MapPointId handle) { return mapPointArena.get(handle); }
+  /// Makes `child` hang from `parent` in the spanning tree (both live; `child` must have no parent yet).
+  void attachToTree(KeyFrameId child, KeyFrameId parent);
+  /// Takes `handle` out of the spanning tree before it is erased and gives its children new parents.
+  void detachFromTree(KeyFrameId handle);
+  /// Appends one message per spanning tree violation (used by `invariantViolations`).
+  void checkSpanningTree(std::vector<std::string>& out) const;
   /// Sorts edges by weight (descending), then serial (ascending).
   static void sortEdges(std::vector<CovisibilityEdge>& edges);
 
   SlotMap<KeyFrame> keyFrameArena;
   SlotMap<MapPoint> mapPointArena;
   KeyFrameDatabase keyFrameIndex;
+  KeyFrameId treeRoot;
   std::map<KeyFrameId, ErasedKeyFrame> erasedKeyFrames;  ///< Kept for `resolveReference`; `clear` empties it.
   std::uint64_t nextSerial = 1;                          ///< Shared by keyframes and points; only goes up.
   std::uint64_t mapRevision = 0;

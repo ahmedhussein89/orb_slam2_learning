@@ -36,8 +36,8 @@ struct CovisibilityEdge final {
 };
 
 /// A frame selected to stay in the map. Plain data, owned by the `Map` and referenced by `KeyFrameId`. The fields
-/// `serial`, `points` and `covisibility` belong to the Map: change them only through `Map` functions, which keep both
-/// sides of the keyframe <-> map point relation in step.
+/// `serial`, `points`, `covisibility`, `parent` and `children` belong to the Map: change them only through `Map`
+/// functions, which keep both sides of the keyframe <-> map point relation in step.
 struct KeyFrame final {
   std::uint64_t serial = 0;      ///< Creation order, set by `Map::addKeyFrame`. Never reused.
   std::int64_t timestampNs = 0;  ///< EuRoC timestamp [ns].
@@ -55,6 +55,11 @@ struct KeyFrame final {
   std::vector<MapPointId> points;  ///< Per keypoint: the map point it observes; invalid ID = none.
   /// Keyframes that share map points with this one: weight descending, ties by serial ascending.
   std::vector<CovisibilityEdge> covisibility;
+
+  /// Spanning tree (see `Map::spanningTreeRoot`): the keyframe this one hangs from, invalid for the root and for a
+  /// keyframe that has no covisibility edge yet. `children` is the mirror (the keyframes whose parent is this one).
+  KeyFrameId parent;
+  std::vector<KeyFrameId> children;
 
   /// Bag-of-words of the descriptors, empty until someone fills them (`Vocabulary::transform(descriptors)`; the map
   /// does not depend on the vocabulary). `bowFeatures` is the direct index for `searchByBoW`.

@@ -42,8 +42,15 @@ KeyFrameId Map::addKeyFrame(KeyFrame keyFrame) {
   keyFrame.serial = nextSerial++;
   keyFrame.points.assign(keyFrame.keypoints.size(), MapPointId{});
   keyFrame.covisibility.clear();
+  keyFrame.parent = {};
+  keyFrame.children.clear();
   ++mapRevision;
-  return keyFrameArena.insert(std::move(keyFrame));
+  const bool first = !keyFrameArena.contains(treeRoot);
+  const KeyFrameId handle = keyFrameArena.insert(std::move(keyFrame));
+  if (first) {
+    treeRoot = handle;
+  }
+  return handle;
 }
 
 MapPointId Map::addMapPoint(const Eigen::Vector3d& positionW, KeyFrameId keyFrame, std::uint32_t keypoint) {
@@ -239,6 +246,7 @@ bool Map::eraseKeyFrame(KeyFrameId handle) {
       erasedKeyFrames[handle] = {.parent = neighbors.front(), .tcp = target->tcw * parent->tcw.inverse()};
     }
   }
+  detachFromTree(handle);
   keyFrameArena.erase(handle);
   keyFrameIndex.erase(handle);
   ++mapRevision;
@@ -246,6 +254,59 @@ bool Map::eraseKeyFrame(KeyFrameId handle) {
     updateCovisibility(neighbor);
   }
   return true;
+}
+
+void Map::attachToTree(KeyFrameId child, KeyFrameId parent) {
+  mutableKeyFrame(child)->parent = parent;
+  mutableKeyFrame(parent)->children.push_back(child);
+}
+
+void Map::detachFromTree(KeyFrameId handle) {
+  KeyFrame* target = mutableKeyFrame(handle);
+  std::vector<KeyFrameId> orphans = std::move(target->children);
+  target->children.clear();
+  KeyFrameId fallback = target->parent;  // takes the children that no candidate covers
+  if (KeyFrame* oldParent = mutableKeyFrame(fallback); oldParent != nullptr) {
+    std::erase(oldParent->children, handle);
+  }
+  if (handle == treeRoot) {
+    treeRoot = {};
+    if (!orphans.empty()) {  // the oldest child becomes the new root
+      const auto oldest =
+          std::ranges::min_element(orphans, {}, [this](KeyFrameId child) { return keyFrameArena.get(child)->serial; });
+      treeRoot = fallback = *oldest;
+      mutableKeyFrame(fallback)->parent = {};
+      orphans.erase(oldest);
+    }
+  }
+  // Greedy: the (orphan, candidate) pair with the most shared points goes first; the orphan then is a candidate too.
+  std::vector<KeyFrameId> candidates;
+  if (fallback.valid()) {
+    candidates.push_back(fallback);
+  }
+  while (!orphans.empty()) {
+    int bestWeight = 0;
+    std::size_t bestOrphan = 0;
+    KeyFrameId bestParent;
+    for (std::size_t i = 0; i < orphans.size(); ++i) {
+      for (const CovisibilityEdge& edge : keyFrameArena.get(orphans[i])->covisibility) {
+        if (edge.weight > bestWeight && std::ranges::contains(candidates, edge.keyFrame)) {
+          bestWeight = edge.weight;
+          bestOrphan = i;
+          bestParent = edge.keyFrame;
+        }
+      }
+    }
+    if (bestWeight == 0) {
+      break;
+    }
+    attachToTree(orphans[bestOrphan], bestParent);
+    candidates.push_back(orphans[bestOrphan]);
+    orphans.erase(orphans.begin() + static_cast<std::ptrdiff_t>(bestOrphan));
+  }
+  for (const KeyFrameId orphan : orphans) {
+    attachToTree(orphan, fallback);
+  }
 }
 
 void Map::sortEdges(std::vector<CovisibilityEdge>& edges) {
@@ -285,6 +346,24 @@ bool Map::updateCovisibility(KeyFrameId handle) {
       edges, [](const CovisibilityEdge& edgeRef) { return edgeRef.weight < kMinCovisibilityWeight; });
   edges.erase(weak == edges.begin() && !edges.empty() ? edges.begin() + 1 : weak, edges.end());
 
+  // First connection: the strongest neighbor becomes the spanning tree parent (the root never has one).
+  // A neighbor that does not have this keyframe among its ancestors (an unconnected neighbor could later pick it back).
+  if (!keyFrame->parent.valid() && handle != treeRoot) {
+    const auto hangsFromHandle = [&](KeyFrameId start) {
+      for (KeyFrameId current = start; current.valid(); current = keyFrameArena.get(current)->parent) {
+        if (current == handle) {
+          return true;
+        }
+      }
+      return false;
+    };
+    if (const auto best = std::ranges::find_if(
+            edges, [&](const CovisibilityEdge& edgeRef) { return !hangsFromHandle(edgeRef.keyFrame); });
+        best != edges.end()) {
+      attachToTree(handle, best->keyFrame);
+    }
+  }
+
   // Mirror: drop the old edges to `handle` in the old neighbors, then add the new ones.
   for (const CovisibilityEdge& old : keyFrame->covisibility) {
     if (KeyFrame* neighbor = mutableKeyFrame(old.keyFrame); neighbor != nullptr) {
@@ -322,11 +401,44 @@ std::optional<Map::ResolvedReference> Map::resolveReference(KeyFrameId reference
 }
 
 void Map::clear() {
+  treeRoot = {};
   erasedKeyFrames.clear();
   keyFrameArena.clear();
   mapPointArena.clear();
   keyFrameIndex.clear();
   ++mapRevision;
+}
+
+void Map::checkSpanningTree(std::vector<std::string>& out) const {
+  if (const KeyFrame* root = keyFrameArena.get(treeRoot); root != nullptr && root->parent.valid()) {
+    out.push_back(std::format("spanning tree: root {} has a parent", root->serial));
+  }
+  keyFrameArena.forEach([&](KeyFrameId handle, const KeyFrame& keyFrame) {
+    if (const KeyFrame* parent = keyFrameArena.get(keyFrame.parent); keyFrame.parent.valid()) {
+      if (parent == nullptr) {
+        out.push_back(std::format("keyframe {}: spanning tree parent is stale", keyFrame.serial));
+      } else if (std::ranges::count(parent->children, handle) != 1) {
+        out.push_back(std::format("keyframe {}: not listed once among the children of its parent {}", keyFrame.serial,
+                                  parent->serial));
+      }
+    }
+    for (const KeyFrameId childId : keyFrame.children) {
+      if (const KeyFrame* child = keyFrameArena.get(childId); child == nullptr || child->parent != handle) {
+        out.push_back(std::format("keyframe {}: child is stale or does not point back", keyFrame.serial));
+      }
+    }
+    // Walk up: a tree reaches its root (or a keyframe without a parent) in fewer steps than there are keyframes.
+    KeyFrameId current = handle;
+    std::size_t steps = 0;
+    while (steps <= keyFrameArena.size() && keyFrameArena.contains(current) &&
+           keyFrameArena.get(current)->parent.valid()) {
+      current = keyFrameArena.get(current)->parent;
+      ++steps;
+    }
+    if (steps > keyFrameArena.size()) {
+      out.push_back(std::format("keyframe {}: spanning tree cycle", keyFrame.serial));
+    }
+  });
 }
 
 std::vector<std::string> Map::invariantViolations() const {
@@ -372,6 +484,8 @@ std::vector<std::string> Map::invariantViolations() const {
       }
     }
   });
+
+  checkSpanningTree(out);
 
   mapPointArena.forEach([&](MapPointId handle, const MapPoint& point) {
     serials.push_back(point.serial);

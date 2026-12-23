@@ -405,6 +405,84 @@ TEST(Map, CovisibilityWeightsAreSharedPointsMirroredAndSorted) {
   expectConsistent(map);
 }
 
+// ---- Spanning tree -----------------------------------------------------------------------------------------------
+
+TEST(Map, SpanningTreeRootIsTheFirstKeyFrameAndParentsAreTheStrongestNeighborAtTheFirstUpdate) {
+  orb::Map map;
+  const auto [keyFrame0, keyFrame1, keyFrame2, keyFrame3] = buildCovisibleKeyFrames(map);
+  EXPECT_EQ(map.spanningTreeRoot(), keyFrame0);
+  EXPECT_FALSE(keyFrameOf(map, keyFrame1).parent.valid());  // no covisibility yet
+  for (const orb::KeyFrameId keyFrame : {keyFrame0, keyFrame1, keyFrame2, keyFrame3}) {
+    ASSERT_TRUE(map.updateCovisibility(keyFrame));
+  }
+  EXPECT_FALSE(keyFrameOf(map, keyFrame0).parent.valid());
+  EXPECT_EQ(keyFrameOf(map, keyFrame1).parent, keyFrame0);
+  EXPECT_EQ(keyFrameOf(map, keyFrame2).parent, keyFrame0);
+  EXPECT_EQ(keyFrameOf(map, keyFrame3).parent, keyFrame2);
+  EXPECT_EQ(keyFrameOf(map, keyFrame0).children, (std::vector<orb::KeyFrameId>{keyFrame1, keyFrame2}));
+  EXPECT_EQ(keyFrameOf(map, keyFrame2).children, (std::vector<orb::KeyFrameId>{keyFrame3}));
+  EXPECT_TRUE(keyFrameOf(map, keyFrame3).children.empty());
+
+  // The parent is kept when the covisibility changes later.
+  eraseSharedWithKeyFrame2(map, keyFrame0);
+  ASSERT_TRUE(map.updateCovisibility(keyFrame2));
+  EXPECT_EQ(keyFrameOf(map, keyFrame2).parent, keyFrame0);
+  expectConsistent(map);
+}
+
+TEST(Map, ErasingAKeyFrameHandsItsChildrenToTheBestSurvivor) {
+  orb::Map map;
+  const auto [keyFrame0, keyFrame1, keyFrame2, keyFrame3] = buildCovisibleKeyFrames(map);
+  for (const orb::KeyFrameId keyFrame : {keyFrame0, keyFrame1, keyFrame2, keyFrame3}) {
+    ASSERT_TRUE(map.updateCovisibility(keyFrame));
+  }
+  // keyFrame2 goes: its child keyFrame3 is covisible only with keyFrame2, so it falls back to keyFrame2's parent.
+  ASSERT_TRUE(map.eraseKeyFrame(keyFrame2));
+  EXPECT_EQ(keyFrameOf(map, keyFrame3).parent, keyFrame0);
+  EXPECT_EQ(keyFrameOf(map, keyFrame0).children, (std::vector<orb::KeyFrameId>{keyFrame1, keyFrame3}));
+  expectConsistent(map);
+
+  // The root goes: its oldest child becomes the root and keeps the tree connected.
+  ASSERT_TRUE(map.eraseKeyFrame(keyFrame0));
+  EXPECT_EQ(map.spanningTreeRoot(), keyFrame1);
+  EXPECT_FALSE(keyFrameOf(map, keyFrame1).parent.valid());
+  EXPECT_EQ(keyFrameOf(map, keyFrame3).parent, keyFrame1);
+  expectConsistent(map);
+  EXPECT_FALSE(map.eraseKeyFrame(keyFrame0));  // stale
+
+  map.clear();
+  EXPECT_FALSE(map.spanningTreeRoot().valid());
+}
+
+TEST(Map, OrphanedChildrenAttachGreedilyToTheCandidateTheyShareTheMostPointsWith) {
+  // Keyframe 1 is the parent of 2 and 3 (20 shared points each). 3 also shares 16 with 0 and 2 shares 15 with 3.
+  constexpr int kKeypoints = 100;
+  constexpr std::uint32_t kStrong = 20;
+  constexpr std::uint32_t kBy03 = 16;
+  constexpr std::uint32_t kBy23 = 15;
+  orb::Map map;
+  std::array<orb::KeyFrameId, 4> keyFrames{};
+  for (orb::KeyFrameId& keyFrame : keyFrames) {
+    keyFrame = map.addKeyFrame(handMadeKeyFrame(kKeypoints));
+  }
+  addSharedPoints(map, keyFrames[0], keyFrames[1], 0, kStrong);
+  addSharedPoints(map, keyFrames[1], keyFrames[2], kStrong, kStrong);
+  addSharedPoints(map, keyFrames[1], keyFrames[3], 2 * kStrong, kStrong);
+  addSharedPoints(map, keyFrames[0], keyFrames[3], 3 * kStrong, kBy03);
+  addSharedPoints(map, keyFrames[2], keyFrames[3], 3 * kStrong + kBy03, kBy23);
+  for (const orb::KeyFrameId keyFrame : keyFrames) {
+    ASSERT_TRUE(map.updateCovisibility(keyFrame));
+  }
+  ASSERT_EQ(keyFrameOf(map, keyFrames[2]).parent, keyFrames[1]);
+  ASSERT_EQ(keyFrameOf(map, keyFrames[3]).parent, keyFrames[1]);
+
+  ASSERT_TRUE(map.eraseKeyFrame(keyFrames[1]));
+  // Candidates start as {0}: keyFrame3 (16 points) joins it first, then keyFrame2 joins keyFrame3 (15 points).
+  EXPECT_EQ(keyFrameOf(map, keyFrames[3]).parent, keyFrames[0]);
+  EXPECT_EQ(keyFrameOf(map, keyFrames[2]).parent, keyFrames[3]);
+  expectConsistent(map);
+}
+
 TEST(SharedMap, ReadAndWriteReturnValuesUnderTheLock) {
   orb::SharedMap shared;
   const orb::KeyFrameId keyFrame = shared.write([](orb::Map& map) { return map.addKeyFrame(handMadeKeyFrame(3)); });
