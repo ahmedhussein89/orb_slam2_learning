@@ -10,6 +10,7 @@
 #include "loop/loop_closing.hpp"
 #include "map/frame.hpp"
 #include "map/map.hpp"
+#include "mapping/local_mapper.hpp"
 #include "mapping/local_mapping.hpp"
 #include "optim/pose_optimizer.hpp"
 
@@ -25,8 +26,6 @@
 
 namespace orb {
 
-class LocalMapper;
-
 namespace detail {
 // Defaults of `KeyFrameDecisionParams` and `TrackerParams`.
 inline constexpr int kMaxTrackedClose = 100;
@@ -34,6 +33,8 @@ inline constexpr int kMinNonTrackedClose = 70;
 inline constexpr double kReferenceRatio = 0.75;
 inline constexpr int kKeyFrameMinInliers = 15;
 inline constexpr std::size_t kMaxQueuedKeyFrames = 3;
+inline constexpr double kBusyReferenceRatio = 0.25;
+inline constexpr int kMaxFramesBetweenKeyFrames = 20;
 inline constexpr float kSearchRadius = 7.0F;
 inline constexpr int kMinMatches = 20;
 inline constexpr float kWidenFactor = 2.0F;
@@ -73,8 +74,14 @@ struct KeyFrameDecisionParams final {
   int minInliers =
       detail::kKeyFrameMinInliers;  ///< Never with this many inliers or fewer (the pose is too weak to anchor points).
   /// With a local mapping thread that is still busy: a keyframe is inserted anyway while fewer than this many wait in
-  /// its queue (the original's "stereo: queue < 3").
+  /// its queue (the original's "stereo: queue < 3") ...
   std::size_t maxQueuedKeyFrames = detail::kMaxQueuedKeyFrames;
+  /// ... and only for a strong reason (the original's `c1a || c1c`): fewer inliers than this fraction of the
+  /// reference keyframe's points, or the close-point condition, or `maxFramesSinceKeyFrame` frames since the last
+  /// keyframe. An idle local mapper needs none of these.
+  double busyReferenceRatio = detail::kBusyReferenceRatio;
+  int maxFramesSinceKeyFrame =
+      detail::kMaxFramesBetweenKeyFrames;  ///< The original's `mMaxFrames` (= fps, 20 on EuRoC).
 };
 
 /// Counts of the tracked frame that drive the keyframe decision. "Close" = stereo depth in (0, thDepth).
@@ -86,12 +93,14 @@ struct KeyFrameDecisionInput final {
   bool mapperIdle =
       true;  ///< Local mapping accepts keyframes (`LocalMapper::acceptKeyFrames`); always in single thread.
   std::size_t mapperQueue = 0;  ///< Keyframes waiting for the local mapping thread.
+  int framesSinceKeyFrame = 0;  ///< Frames since the last keyframe (only used while the mapper is busy).
 };
 
 /// True if the frame should become a keyframe:
 /// (inliers < referenceRatio * referenceMatches  OR  (trackedClose < maxTrackedClose AND nonTrackedClose >
-/// minNonTrackedClose))  AND  inliers > minInliers  AND  (mapperIdle OR mapperQueue < maxQueuedKeyFrames). Pure
-/// function.
+/// minNonTrackedClose))  AND  inliers > minInliers  AND  (mapperIdle OR (mapperQueue < maxQueuedKeyFrames AND (inliers
+/// < busyReferenceRatio * referenceMatches OR the close-point condition OR framesSinceKeyFrame >=
+/// maxFramesSinceKeyFrame))). Pure function.
 /// @param input Counts of the tracked frame.
 /// @param params Thresholds.
 [[nodiscard]] bool needNewKeyFrame(const KeyFrameDecisionInput& input, const KeyFrameDecisionParams& params = {});
@@ -186,6 +195,9 @@ struct TrackerParams final {
   /// Loop closing is ignored in this mode (it needs the map at rest; Phase 9). Off by default: single thread, same
   /// output every run. Call `Tracker::finish` after the last frame to wait for the queue.
   bool threaded = false;
+  /// What the local mapping thread runs for each keyframe; empty = `processKeyFrame`. Tests pass a slow or recording
+  /// step here.
+  LocalMappingStep localMappingStep;
 };
 
 /// State machine of the tracker: notInitialized -> ok <-> lost (-> notInitialized after `maxLostFrames`).
@@ -206,7 +218,7 @@ struct TrackingResult final {
   /// correction of the keyframe (local BA, loop closing) moves the frame with it: the final trajectory is made from
   /// these. Invalid / identity if the frame was not tracked.
   KeyFrameId referenceKeyFrame{};
-  Sophus::SE3d tcr{};
+  Sophus::SE3d tcr;
 };
 
 /// 3D points to search in a frame, as plain parallel arrays (entry `i` of every non-empty array is point `i`), plus
@@ -383,7 +395,7 @@ KeyFrameId insertKeyFrame(Map& map, const Frame& frame, const Sophus::SE3d& tcw,
 class Tracker final {
  public:
   explicit Tracker(const TrackerParams& params = {});
-  ~Tracker();  // out of line: `LocalMapper` is incomplete here
+  ~Tracker();
   Tracker(const Tracker&) = delete;
   Tracker& operator=(const Tracker&) = delete;
 
@@ -397,12 +409,20 @@ class Tracker final {
   /// Waits until the local mapping thread has processed every queued keyframe. No-op in single-thread mode. Call it
   /// after the last frame (and before reading the final map), since the thread may still be changing it.
   void finish() const;
+  /// Keyframes the local mapping thread has fully processed so far (0 in single-thread mode).
+  [[nodiscard]] std::uint64_t processedKeyFrames() const;
   /// The map the tracker builds. Read it with `SharedMap::read`; do not hold references past the lock.
   [[nodiscard]] const SharedMap& map() const { return sharedMap; }
 
  private:
   TrackingResult initialize(const Frame& frame);
   TrackingResult trackExisting(const Frame& frame);
+  /// Sets `lastReference` / `lastTcr` / `lastKeyFrameFrame` for a tracked frame; returns its pose relative to the
+  /// reference keyframe. A keyframe is its own reference (identity); another frame uses `trackedReferencePose`.
+  Sophus::SE3d anchorToReference(bool inserted, const Sophus::SE3d& tcw,
+                                 const std::optional<Sophus::SE3d>& trackedReferencePose);
+  /// A frame whose tracking failed: counts it, and after `maxLostFrames` drops the map and re-initializes.
+  TrackingResult handleLost(const Frame& frame, const TrackAttempt& attempt, const LocalMapResult& local);
   /// Local mapping step (`processKeyFrame`) for the keyframe just inserted, if enabled.
   void runLocalMapping(KeyFrameId keyFrame);
   /// Loop closing step for the keyframe just inserted, if enabled. True if a loop was closed (the map moved).
@@ -419,17 +439,23 @@ class Tracker final {
                    const LocalMap& localMap, int inliers);
 
   TrackerParams settings;
-  TrackingState trackerState = TrackingState::notInitialized;
   SharedMap sharedMap;
   LoopClosing loopCloser;
-  std::uint64_t frameSerial = 0;            ///< Serial of the frame being tracked (1 for the first).
-  Sophus::SE3d lastTcw;                     ///< Last good pose.
+  Sophus::SE3d lastTcw;  ///< Last good pose.
+  /// The last frame's pose as it was reported: relative to `lastReference` (`lastTcr`). `lastTcw` is rebuilt from them
+  /// at the start of each frame, so a pose change of the reference since (local BA, loop closing) does not leak into
+  /// the velocity or the search of the next frame.
+  Sophus::SE3d lastTcr;
+  Sophus::SE3d velocity;                    ///< Valid only when `hasVelocity`.
   Frame lastFrame;                          ///< Last tracked frame ...
   std::vector<MapPointId> lastFramePoints;  ///< ... and its map points, one per keypoint.
+  std::uint64_t frameSerial = 0;            ///< Serial of the frame being tracked (1 for the first).
+  std::uint64_t lastKeyFrameFrame = 0;      ///< `frameSerial` of the last keyframe (for the keyframe decision).
   KeyFrameId referenceKeyFrame;
-  Sophus::SE3d velocity;  ///< Valid only when `hasVelocity`.
-  bool hasVelocity = false;
+  KeyFrameId lastReference;
   int lostFrames = 0;
+  TrackingState trackerState = TrackingState::notInitialized;
+  bool hasVelocity = false;
   bool loopClosedOnFrame = false;  ///< Set by `acceptFrame` when its keyframe closed a loop.
   /// The local mapping thread (`TrackerParams::threaded`); null in single-thread mode. Last: it stops and joins first,
   /// while `sharedMap` is still alive.

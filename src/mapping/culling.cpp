@@ -70,8 +70,9 @@ bool observedByOthers(const Map& map, const MapPoint& point, KeyFrameId self, in
 
 }  // namespace
 
-std::vector<MapPointId> findCullableMapPoints(const Map& map, KeyFrameId current, const MapPointCullingParams& params) {
-  std::vector<MapPointId> out;
+std::vector<PointCullingCandidate> collectPointCullingCandidates(const Map& map, KeyFrameId current,
+                                                                 const MapPointCullingParams& params) {
+  std::vector<PointCullingCandidate> out;
   const KeyFrame* currentKeyFrame = map.keyFrame(current);
   if (currentKeyFrame == nullptr) {
     return out;
@@ -90,18 +91,34 @@ std::vector<MapPointId> findCullableMapPoints(const Map& map, KeyFrameId current
   map.mapPoints().forEach([&](MapPointId handle, const MapPoint& point) {
     const auto firstNewer = std::ranges::upper_bound(serials, point.serial);
     const int age = static_cast<int>(std::distance(firstNewer, serials.end()));
-    if (age >= params.checkedKeyFrames) {
-      return;
-    }
-    const bool lowRatio = point.visible > 0 && static_cast<double>(point.found) < params.minFoundRatio * point.visible;
-    const bool fewObservations =
-        age >= params.minAgeForObservationCheck &&
-        map.weightedObservations(handle, params.stereoObservationWeight) <= params.maxWeightedObservations;
-    if (lowRatio || fewObservations) {
-      out.push_back(handle);
+    if (age < params.checkedKeyFrames) {
+      out.push_back({.point = handle,
+                     .age = age,
+                     .visible = point.visible,
+                     .found = point.found,
+                     .weightedObservations = map.weightedObservations(handle, params.stereoObservationWeight)});
     }
   });
   return out;
+}
+
+std::vector<MapPointId> selectCullableMapPoints(std::span<const PointCullingCandidate> candidates,
+                                                const MapPointCullingParams& params) {
+  std::vector<MapPointId> out;
+  for (const PointCullingCandidate& candidate : candidates) {
+    const bool lowRatio =
+        candidate.visible > 0 && static_cast<double>(candidate.found) < params.minFoundRatio * candidate.visible;
+    const bool fewObservations = candidate.age >= params.minAgeForObservationCheck &&
+                                 candidate.weightedObservations <= params.maxWeightedObservations;
+    if (lowRatio || fewObservations) {
+      out.push_back(candidate.point);
+    }
+  }
+  return out;
+}
+
+std::vector<MapPointId> findCullableMapPoints(const Map& map, KeyFrameId current, const MapPointCullingParams& params) {
+  return selectCullableMapPoints(collectPointCullingCandidates(map, current, params), params);
 }
 
 int cullMapPoints(Map& map, std::span<const MapPointId> points) {
@@ -159,10 +176,38 @@ std::vector<KeyFrameId> findRedundantKeyFrames(const Map& map, KeyFrameId curren
     return out;
   }
   for (const CovisibilityEdge& edge : currentKeyFrame->covisibility) {
-    if (edge.keyFrame != current && isKeyFrameRedundant(map, edge.keyFrame, params)) {
+    if (edge.keyFrame != current && edge.serial <= currentKeyFrame->serial &&
+        isKeyFrameRedundant(map, edge.keyFrame, params)) {
       out.push_back(edge.keyFrame);
     }
   }
+  return out;
+}
+
+std::vector<KeyFrameId> keyFrameCullingNeighborhood(const Map& map, KeyFrameId current) {
+  std::vector<KeyFrameId> out;
+  const KeyFrame* currentKeyFrame = map.keyFrame(current);
+  if (currentKeyFrame == nullptr) {
+    return out;
+  }
+  out.push_back(current);
+  out.push_back(oldestKeyFrame(map));
+  for (const CovisibilityEdge& edge : currentKeyFrame->covisibility) {
+    const KeyFrame* neighbor = map.keyFrame(edge.keyFrame);
+    if (neighbor == nullptr || edge.serial > currentKeyFrame->serial) {
+      continue;
+    }
+    out.push_back(edge.keyFrame);
+    for (const MapPointId pointId : neighbor->points) {
+      if (const MapPoint* point = map.mapPoint(pointId); point != nullptr) {
+        for (const MapObservation& obs : point->observations) {
+          out.push_back(obs.keyFrame);
+        }
+      }
+    }
+  }
+  std::ranges::sort(out);
+  out.erase(std::ranges::unique(out).begin(), out.end());
   return out;
 }
 

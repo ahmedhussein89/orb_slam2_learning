@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -75,14 +76,19 @@ ceres::CostFunction* makeCost(const BaObservation& obs, const PinholeStereo& cam
 }
 // NOLINTEND(cppcoreguidelines-owning-memory)
 
-// Aborts the solver as soon as the stop token fires.
+// Ends the solver as soon as the stop token fires. Ceres keeps the current iterate on a successful termination (an
+// abort would restore the starting values), so the caller gets the partial progress, as the original does.
 class StopCallback final : public ceres::IterationCallback {
  public:
-  explicit StopCallback(std::stop_token token) : stopToken(std::move(token)) {}
-  ceres::CallbackReturnType operator()(const ceres::IterationSummary& /*summary*/) override {
+  StopCallback(std::stop_token token, std::function<void(int)> iterationHook)
+      : stopToken(std::move(token)), hook(std::move(iterationHook)) {}
+  ceres::CallbackReturnType operator()(const ceres::IterationSummary& summary) override {
+    if (hook) {
+      hook(summary.iteration);
+    }
     if (stopToken.stop_requested()) {
       fired = true;
-      return ceres::SOLVER_ABORT;
+      return ceres::SOLVER_TERMINATE_SUCCESSFULLY;
     }
     return ceres::SOLVER_CONTINUE;
   }
@@ -90,6 +96,7 @@ class StopCallback final : public ceres::IterationCallback {
 
  private:
   std::stop_token stopToken;
+  std::function<void(int)> hook;
   bool fired = false;
 };
 
@@ -115,7 +122,7 @@ double chi2Of(const PoseBlock& poseBlock, const PointBlock& pointBlock, const Ba
 class Solver final {
  public:
   Solver(const LocalBaProblem& input, const PinholeStereo& camera, const LocalBaParams& settings, std::stop_token token)
-      : problem(&input), cam(camera), params(settings), callback(std::move(token)) {
+      : problem(&input), cam(camera), params(settings), callback(std::move(token), settings.onIteration) {
     poses.reserve(input.keyFrames.size());
     for (const BaKeyFrame& keyFrame : input.keyFrames) {
       poses.push_back(toBlock(keyFrame.tcw));
@@ -238,10 +245,8 @@ class Solver final {
     for (const PointBlock& block : points) {
       result.points.emplace_back(block.at(0), block.at(1), block.at(2));
     }
-    if (result.stopped) {
-      return result;
-    }
-    // Final classification of ALL observations with the refined state.
+    // Final classification (also after a stop: the original erases the outliers of the partial result too). of ALL
+    // observations with the refined state.
     for (std::size_t i = 0; i < active.size(); ++i) {
       const BaObservation& obs = problem->observations.at(i);
       const bool inlier =

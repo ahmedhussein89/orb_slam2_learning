@@ -1,10 +1,27 @@
 #include "map/map.hpp"
 
+#include "features/brief_pattern.hpp"
+#include "map/keyframe.hpp"
+#include "map/map_point.hpp"
+
+#include <sophus/se3.hpp>
+
+#include <Eigen/Core>
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <format>
 #include <map>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace orb {
+
+// The indices come from loops bounded by the container sizes or from slot IDs that were just checked live.
+// NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
 
 std::vector<KeyFrameId> Map::bestCovisibleKeyFrames(KeyFrameId handle, std::size_t count) const {
   std::vector<KeyFrameId> out;
@@ -21,6 +38,94 @@ std::vector<KeyFrameId> Map::bestCovisibleKeyFrames(KeyFrameId handle, std::size
     }
   }
   return out;
+}
+
+MapExtract Map::extract(std::span<const KeyFrameId> keyFrames) const {
+  MapExtract out;
+  std::vector<KeyFrameId> ids;
+  for (const KeyFrameId handle : keyFrames) {
+    if (keyFrameArena.contains(handle)) {
+      ids.push_back(handle);
+    }
+  }
+  std::ranges::sort(ids);  // slot order, like the map itself
+  ids.erase(std::ranges::unique(ids).begin(), ids.end());
+
+  // Pass 1: copy the objects (their links still hold original IDs) and note the new IDs.
+  std::map<KeyFrameId, KeyFrameId> keyFrameCopies;
+  std::map<MapPointId, MapPointId> pointCopies;
+  for (const KeyFrameId handle : ids) {
+    KeyFrame copy = *keyFrameArena.get(handle);
+    copy.bow = {};
+    copy.bowFeatures = {};
+    const KeyFrameId copied = out.map.keyFrameArena.insert(std::move(copy));
+    keyFrameCopies.emplace(handle, copied);
+    out.keyFrameOrigins.push_back(handle);
+    for (const MapPointId pointId : keyFrameArena.get(handle)->points) {
+      if (const MapPoint* point = mapPointArena.get(pointId); point != nullptr && !pointCopies.contains(pointId)) {
+        pointCopies.emplace(pointId, out.map.mapPointArena.insert(*point));
+        out.pointOrigins.push_back(pointId);
+      }
+    }
+  }
+
+  // Pass 2: point the links into the copy; links to anything that was not copied are dropped.
+  const auto copyOfKeyFrame = [&](KeyFrameId handle) {
+    const auto found = keyFrameCopies.find(handle);
+    return found != keyFrameCopies.end() ? found->second : KeyFrameId{};
+  };
+  for (const auto& [handle, copied] : keyFrameCopies) {
+    KeyFrame& keyFrame = *out.map.keyFrameArena.get(copied);
+    for (MapPointId& pointId : keyFrame.points) {
+      const auto found = pointCopies.find(pointId);
+      pointId = found != pointCopies.end() ? found->second : MapPointId{};
+    }
+    for (CovisibilityEdge& edge : keyFrame.covisibility) {
+      edge.keyFrame = copyOfKeyFrame(edge.keyFrame);
+    }
+    std::erase_if(keyFrame.covisibility, [](const CovisibilityEdge& edge) { return !edge.keyFrame.valid(); });
+    keyFrame.parent = copyOfKeyFrame(keyFrame.parent);
+    for (KeyFrameId& child : keyFrame.children) {
+      child = copyOfKeyFrame(child);
+    }
+    std::erase_if(keyFrame.children, [](KeyFrameId child) { return !child.valid(); });
+  }
+  for (const auto& [original, copied] : pointCopies) {
+    MapPoint& point = *out.map.mapPointArena.get(copied);
+    for (MapObservation& obs : point.observations) {
+      obs.keyFrame = copyOfKeyFrame(obs.keyFrame);
+    }
+    std::erase_if(point.observations, [](const MapObservation& obs) { return !obs.keyFrame.valid(); });
+    point.referenceKeyFrame = copyOfKeyFrame(point.referenceKeyFrame);
+  }
+  out.map.treeRoot = copyOfKeyFrame(treeRoot);
+  out.map.nextSerial = nextSerial;
+  return out;
+}
+
+KeyFrameId MapExtract::original(KeyFrameId copied) const {
+  return copied.valid() && copied.index < keyFrameOrigins.size() ? keyFrameOrigins.at(copied.index) : KeyFrameId{};
+}
+
+MapPointId MapExtract::original(MapPointId copied) const {
+  return copied.valid() && copied.index < pointOrigins.size() ? pointOrigins.at(copied.index) : MapPointId{};
+}
+
+KeyFrameId MapExtract::copyOf(KeyFrameId original) const {
+  const auto found = std::ranges::find(keyFrameOrigins, original);
+  if (!original.valid() || found == keyFrameOrigins.end()) {
+    return {};
+  }
+  // The copy was filled without erasing: slot index = position, generation 0.
+  return {.index = static_cast<std::uint32_t>(found - keyFrameOrigins.begin()), .generation = 0};
+}
+
+MapPointId MapExtract::copyOf(MapPointId original) const {
+  const auto found = std::ranges::find(pointOrigins, original);
+  if (!original.valid() || found == pointOrigins.end()) {
+    return {};
+  }
+  return {.index = static_cast<std::uint32_t>(found - pointOrigins.begin()), .generation = 0};
 }
 
 int Map::weightedObservations(MapPointId point, int stereoWeight) const {
@@ -261,22 +366,50 @@ void Map::attachToTree(KeyFrameId child, KeyFrameId parent) {
   mutableKeyFrame(parent)->children.push_back(child);
 }
 
+KeyFrameId Map::promoteOldestOrphan(std::vector<KeyFrameId>& orphans) {
+  if (orphans.empty()) {
+    return {};
+  }
+  const auto oldest =
+      std::ranges::min_element(orphans, {}, [this](KeyFrameId child) { return keyFrameArena.get(child)->serial; });
+  const KeyFrameId root = *oldest;
+  mutableKeyFrame(root)->parent = {};
+  orphans.erase(oldest);
+  return root;
+}
+
+Map::OrphanLink Map::strongestOrphanLink(std::span<const KeyFrameId> orphans,
+                                         std::span<const KeyFrameId> candidates) const {
+  OrphanLink best;
+  for (std::size_t i = 0; i < orphans.size(); ++i) {
+    const KeyFrame* orphan = keyFrameArena.get(orphans[i]);
+    if (orphan == nullptr) {
+      continue;
+    }
+    for (const CovisibilityEdge& edge : orphan->covisibility) {
+      if (edge.weight > best.weight && std::ranges::contains(candidates, edge.keyFrame)) {
+        best = {.weight = edge.weight, .orphan = i, .parent = edge.keyFrame};
+      }
+    }
+  }
+  return best;
+}
+
 void Map::detachFromTree(KeyFrameId handle) {
   KeyFrame* target = mutableKeyFrame(handle);
   std::vector<KeyFrameId> orphans = std::move(target->children);
   target->children.clear();
+  std::erase_if(orphans, [this](KeyFrameId child) { return !keyFrameArena.contains(child); });  // stale or invalid
   KeyFrameId fallback = target->parent;  // takes the children that no candidate covers
   if (KeyFrame* oldParent = mutableKeyFrame(fallback); oldParent != nullptr) {
     std::erase(oldParent->children, handle);
+  } else {
+    fallback = {};  // no (live) parent: the children that no candidate covers stay without one
   }
   if (handle == treeRoot) {
-    treeRoot = {};
-    if (!orphans.empty()) {  // the oldest child becomes the new root
-      const auto oldest =
-          std::ranges::min_element(orphans, {}, [this](KeyFrameId child) { return keyFrameArena.get(child)->serial; });
-      treeRoot = fallback = *oldest;
-      mutableKeyFrame(fallback)->parent = {};
-      orphans.erase(oldest);
+    treeRoot = promoteOldestOrphan(orphans);  // the oldest child becomes the new root
+    if (treeRoot.valid()) {
+      fallback = treeRoot;
     }
   }
   // Greedy: the (orphan, candidate) pair with the most shared points goes first; the orphan then is a candidate too.
@@ -285,22 +418,10 @@ void Map::detachFromTree(KeyFrameId handle) {
     candidates.push_back(fallback);
   }
   while (!orphans.empty()) {
-    int bestWeight = 0;
-    std::size_t bestOrphan = 0;
-    KeyFrameId bestParent;
-    for (std::size_t i = 0; i < orphans.size(); ++i) {
-      const KeyFrame* orphan = keyFrameArena.get(orphans[i]);
-      if (orphan == nullptr) {
-        continue;
-      }
-      for (const CovisibilityEdge& edge : orphan->covisibility) {
-        if (edge.weight > bestWeight && std::ranges::contains(candidates, edge.keyFrame)) {
-          bestWeight = edge.weight;
-          bestOrphan = i;
-          bestParent = edge.keyFrame;
-        }
-      }
-    }
+    const OrphanLink best = strongestOrphanLink(orphans, candidates);
+    const int bestWeight = best.weight;
+    const std::size_t bestOrphan = best.orphan;
+    const KeyFrameId bestParent = best.parent;
     if (bestWeight == 0) {
       break;
     }
@@ -309,7 +430,11 @@ void Map::detachFromTree(KeyFrameId handle) {
     orphans.erase(orphans.begin() + static_cast<std::ptrdiff_t>(bestOrphan));
   }
   for (const KeyFrameId orphan : orphans) {
-    attachToTree(orphan, fallback);
+    if (fallback.valid()) {
+      attachToTree(orphan, fallback);
+    } else {
+      mutableKeyFrame(orphan)->parent = {};  // parentless until its next `updateCovisibility` finds a neighbor
+    }
   }
 }
 
@@ -319,15 +444,9 @@ void Map::sortEdges(std::vector<CovisibilityEdge>& edges) {
   });
 }
 
-bool Map::updateCovisibility(KeyFrameId handle) {
-  KeyFrame* keyFrame = mutableKeyFrame(handle);
-  if (keyFrame == nullptr) {
-    return false;
-  }
-
-  // Shared points per other keyframe. std::map: ordered by ID, so the result does not depend on hashing.
+std::map<KeyFrameId, int> Map::sharedPointCounts(KeyFrameId handle, const KeyFrame& keyFrame) const {
   std::map<KeyFrameId, int> counts;
-  for (const MapPointId pointId : keyFrame->points) {
+  for (const MapPointId pointId : keyFrame.points) {
     const MapPoint* point = mapPointArena.get(pointId);
     if (point == nullptr) {
       continue;
@@ -338,6 +457,37 @@ bool Map::updateCovisibility(KeyFrameId handle) {
       }
     }
   }
+  return counts;
+}
+
+void Map::mirrorCovisibility(KeyFrameId handle, std::vector<CovisibilityEdge> edges) {
+  KeyFrame* keyFrame = mutableKeyFrame(handle);
+  // Mirror: drop the old edges to `handle` in the old neighbors, then add the new ones.
+  for (const CovisibilityEdge& old : keyFrame->covisibility) {
+    if (KeyFrame* neighbor = mutableKeyFrame(old.keyFrame); neighbor != nullptr) {
+      std::erase_if(neighbor->covisibility,
+                    [&](const CovisibilityEdge& edgeRef) { return edgeRef.keyFrame == handle; });
+    }
+  }
+  for (const CovisibilityEdge& edge : edges) {
+    KeyFrame* neighbor = mutableKeyFrame(edge.keyFrame);
+    if (neighbor == nullptr) {
+      continue;  // cannot happen: only live keyframes got an edge above
+    }
+    std::erase_if(neighbor->covisibility, [&](const CovisibilityEdge& edgeRef) { return edgeRef.keyFrame == handle; });
+    neighbor->covisibility.push_back({.keyFrame = handle, .serial = keyFrame->serial, .weight = edge.weight});
+    sortEdges(neighbor->covisibility);
+  }
+  keyFrame->covisibility = std::move(edges);
+}
+
+bool Map::updateCovisibility(KeyFrameId handle) {
+  const KeyFrame* keyFrame = keyFrameArena.get(handle);
+  if (keyFrame == nullptr) {
+    return false;
+  }
+
+  const std::map<KeyFrameId, int> counts = sharedPointCounts(handle, *keyFrame);
   std::vector<CovisibilityEdge> edges;
   for (const auto& [otherId, weight] : counts) {
     if (const KeyFrame* other = keyFrameArena.get(otherId); other != nullptr) {
@@ -368,23 +518,7 @@ bool Map::updateCovisibility(KeyFrameId handle) {
     }
   }
 
-  // Mirror: drop the old edges to `handle` in the old neighbors, then add the new ones.
-  for (const CovisibilityEdge& old : keyFrame->covisibility) {
-    if (KeyFrame* neighbor = mutableKeyFrame(old.keyFrame); neighbor != nullptr) {
-      std::erase_if(neighbor->covisibility,
-                    [&](const CovisibilityEdge& edgeRef) { return edgeRef.keyFrame == handle; });
-    }
-  }
-  for (const CovisibilityEdge& edge : edges) {
-    KeyFrame* neighbor = mutableKeyFrame(edge.keyFrame);
-    if (neighbor == nullptr) {
-      continue;  // cannot happen: only live keyframes got an edge above
-    }
-    std::erase_if(neighbor->covisibility, [&](const CovisibilityEdge& edgeRef) { return edgeRef.keyFrame == handle; });
-    neighbor->covisibility.push_back({.keyFrame = handle, .serial = keyFrame->serial, .weight = edge.weight});
-    sortEdges(neighbor->covisibility);
-  }
-  keyFrame->covisibility = std::move(edges);
+  mirrorCovisibility(handle, std::move(edges));
   ++mapRevision;
   return true;
 }
@@ -445,79 +579,87 @@ void Map::checkSpanningTree(std::vector<std::string>& out) const {
   });
 }
 
+void Map::checkKeyFrame(KeyFrameId handle, const KeyFrame& keyFrame, std::vector<std::string>& out) const {
+  if (keyFrame.serial == 0 || keyFrame.serial >= nextSerial) {
+    out.push_back(std::format("keyframe {}: serial {} was not issued by the map", handle.index, keyFrame.serial));
+  }
+  if (keyFrame.points.size() != keyFrame.keypoints.size()) {
+    out.push_back(std::format("keyframe {}: {} point slots for {} keypoints", keyFrame.serial, keyFrame.points.size(),
+                              keyFrame.keypoints.size()));
+  }
+  for (std::size_t i = 0; i < keyFrame.points.size(); ++i) {
+    const MapPointId pointId = keyFrame.points[i];
+    if (!pointId.valid()) {
+      continue;
+    }
+    const MapPoint* point = mapPointArena.get(pointId);
+    if (point == nullptr) {
+      out.push_back(std::format("keyframe {} keypoint {}: stale map point ID", keyFrame.serial, i));
+    } else if (std::ranges::find_if(point->observations, [&](const MapObservation& obs) {
+                 return obs == MapObservation{.keyFrame = handle, .keypoint = static_cast<std::uint32_t>(i)};
+               }) == point->observations.end()) {
+      out.push_back(std::format("keyframe {} keypoint {}: point {} has no matching observation", keyFrame.serial, i,
+                                point->serial));
+    }
+  }
+  for (const CovisibilityEdge& edge : keyFrame.covisibility) {
+    const KeyFrame* neighbor = keyFrameArena.get(edge.keyFrame);
+    if (neighbor == nullptr) {
+      out.push_back(std::format("keyframe {}: covisibility edge to a stale keyframe", keyFrame.serial));
+    } else if (edge.keyFrame == handle || edge.weight <= 0 || edge.serial != neighbor->serial) {
+      out.push_back(std::format("keyframe {}: malformed covisibility edge to {}", keyFrame.serial, neighbor->serial));
+    } else if (std::ranges::find(
+                   neighbor->covisibility,
+                   CovisibilityEdge{.keyFrame = handle, .serial = keyFrame.serial, .weight = edge.weight}) ==
+               neighbor->covisibility.end()) {
+      out.push_back(std::format("keyframe {}: covisibility edge to {} (weight {}) is not mirrored", keyFrame.serial,
+                                neighbor->serial, edge.weight));
+    }
+  }
+}
+
+void Map::checkMapPoint(MapPointId handle, const MapPoint& point, std::vector<std::string>& out) const {
+  if (point.serial == 0 || point.serial >= nextSerial) {
+    out.push_back(std::format("point {}: serial {} was not issued by the map", handle.index, point.serial));
+  }
+  if (point.observations.empty()) {
+    out.push_back(std::format("point {}: no observations", point.serial));
+  }
+  for (std::size_t i = 0; i < point.observations.size(); ++i) {
+    const MapObservation& obs = point.observations[i];
+    const KeyFrame* observer = keyFrameArena.get(obs.keyFrame);
+    if (observer == nullptr) {
+      out.push_back(std::format("point {}: observation from a stale keyframe", point.serial));
+    } else if (obs.keypoint >= observer->points.size() || observer->points[obs.keypoint] != handle) {
+      out.push_back(std::format("point {}: keyframe {} keypoint {} does not point back", point.serial, observer->serial,
+                                obs.keypoint));
+    }
+    for (std::size_t j = 0; j < i; ++j) {
+      if (point.observations[j].keyFrame == obs.keyFrame) {
+        out.push_back(std::format("point {}: two observations from one keyframe", point.serial));
+      }
+    }
+  }
+  if (std::ranges::none_of(point.observations,
+                           [&](const MapObservation& obs) { return obs.keyFrame == point.referenceKeyFrame; })) {
+    out.push_back(std::format("point {}: reference keyframe is not an observer", point.serial));
+  }
+}
+
 std::vector<std::string> Map::invariantViolations() const {
   std::vector<std::string> out;
   std::vector<std::uint64_t> serials;
 
   keyFrameArena.forEach([&](KeyFrameId handle, const KeyFrame& keyFrame) {
     serials.push_back(keyFrame.serial);
-    if (keyFrame.serial == 0 || keyFrame.serial >= nextSerial) {
-      out.push_back(std::format("keyframe {}: serial {} was not issued by the map", handle.index, keyFrame.serial));
-    }
-    if (keyFrame.points.size() != keyFrame.keypoints.size()) {
-      out.push_back(std::format("keyframe {}: {} point slots for {} keypoints", keyFrame.serial, keyFrame.points.size(),
-                                keyFrame.keypoints.size()));
-    }
-    for (std::size_t i = 0; i < keyFrame.points.size(); ++i) {
-      const MapPointId pointId = keyFrame.points[i];
-      if (!pointId.valid()) {
-        continue;
-      }
-      const MapPoint* point = mapPointArena.get(pointId);
-      if (point == nullptr) {
-        out.push_back(std::format("keyframe {} keypoint {}: stale map point ID", keyFrame.serial, i));
-      } else if (std::ranges::find_if(point->observations, [&](const MapObservation& obs) {
-                   return obs == MapObservation{.keyFrame = handle, .keypoint = static_cast<std::uint32_t>(i)};
-                 }) == point->observations.end()) {
-        out.push_back(std::format("keyframe {} keypoint {}: point {} has no matching observation", keyFrame.serial, i,
-                                  point->serial));
-      }
-    }
-    for (const CovisibilityEdge& edge : keyFrame.covisibility) {
-      const KeyFrame* neighbor = keyFrameArena.get(edge.keyFrame);
-      if (neighbor == nullptr) {
-        out.push_back(std::format("keyframe {}: covisibility edge to a stale keyframe", keyFrame.serial));
-      } else if (edge.keyFrame == handle || edge.weight <= 0 || edge.serial != neighbor->serial) {
-        out.push_back(std::format("keyframe {}: malformed covisibility edge to {}", keyFrame.serial, neighbor->serial));
-      } else if (std::ranges::find(
-                     neighbor->covisibility,
-                     CovisibilityEdge{.keyFrame = handle, .serial = keyFrame.serial, .weight = edge.weight}) ==
-                 neighbor->covisibility.end()) {
-        out.push_back(std::format("keyframe {}: covisibility edge to {} (weight {}) is not mirrored", keyFrame.serial,
-                                  neighbor->serial, edge.weight));
-      }
-    }
+    checkKeyFrame(handle, keyFrame, out);
   });
 
   checkSpanningTree(out);
 
   mapPointArena.forEach([&](MapPointId handle, const MapPoint& point) {
     serials.push_back(point.serial);
-    if (point.serial == 0 || point.serial >= nextSerial) {
-      out.push_back(std::format("point {}: serial {} was not issued by the map", handle.index, point.serial));
-    }
-    if (point.observations.empty()) {
-      out.push_back(std::format("point {}: no observations", point.serial));
-    }
-    for (std::size_t i = 0; i < point.observations.size(); ++i) {
-      const MapObservation& obs = point.observations[i];
-      const KeyFrame* observer = keyFrameArena.get(obs.keyFrame);
-      if (observer == nullptr) {
-        out.push_back(std::format("point {}: observation from a stale keyframe", point.serial));
-      } else if (obs.keypoint >= observer->points.size() || observer->points[obs.keypoint] != handle) {
-        out.push_back(std::format("point {}: keyframe {} keypoint {} does not point back", point.serial,
-                                  observer->serial, obs.keypoint));
-      }
-      for (std::size_t j = 0; j < i; ++j) {
-        if (point.observations[j].keyFrame == obs.keyFrame) {
-          out.push_back(std::format("point {}: two observations from one keyframe", point.serial));
-        }
-      }
-    }
-    if (std::ranges::none_of(point.observations,
-                             [&](const MapObservation& obs) { return obs.keyFrame == point.referenceKeyFrame; })) {
-      out.push_back(std::format("point {}: reference keyframe is not an observer", point.serial));
-    }
+    checkMapPoint(handle, point, out);
   });
 
   std::ranges::sort(serials);
@@ -531,5 +673,7 @@ std::vector<std::string> Map::invariantViolations() const {
   }
   return out;
 }
+
+// NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
 
 }  // namespace orb

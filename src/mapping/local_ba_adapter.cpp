@@ -35,69 +35,44 @@ std::uint64_t oldestKeyFrameSerial(const Map& map) {
   return oldest;
 }
 
-}  // namespace
-
-std::optional<LocalBaInput> buildLocalBaInput(const Map& map, KeyFrameId current) {
-  const KeyFrame* currentKeyFrame = map.keyFrame(current);
-  if (currentKeyFrame == nullptr) {
-    return std::nullopt;
-  }
-
+/// Index tables keyed by creation serial (never reused), not by slot, while a `LocalBaInput` is being built.
+struct InputBuilder {
+  const Map* map;
+  explicit InputBuilder(const Map& source) : map(&source) {}
   LocalBaInput input;
-  input.camera = {.fx = currentKeyFrame->camera.fx,
-                  .fy = currentKeyFrame->camera.fy,
-                  .cx = currentKeyFrame->camera.cx,
-                  .cy = currentKeyFrame->camera.cy,
-                  .bf = currentKeyFrame->camera.bf};
-  const std::uint64_t oldest = oldestKeyFrameSerial(map);
-
-  // Index tables keyed by creation serial (never reused), not by slot.
+  std::uint64_t oldest = 0;
   std::unordered_map<std::uint64_t, std::uint32_t> keyFrameIndex;
   std::unordered_map<std::uint64_t, std::uint32_t> pointIndex;
-  const auto addKeyFrame = [&](KeyFrameId handle, const KeyFrame& keyFrame, bool local) {
+
+  void addKeyFrame(KeyFrameId handle, const KeyFrame& keyFrame, bool local) {
     keyFrameIndex.emplace(keyFrame.serial, static_cast<std::uint32_t>(input.keyFrames.size()));
     input.keyFrames.push_back(handle);
     input.problem.keyFrames.push_back({.tcw = keyFrame.tcw, .fixed = !local || keyFrame.serial == oldest});
-  };
-
-  // Local keyframes: current first, then its covisible neighbors (strongest first).
-  addKeyFrame(current, *currentKeyFrame, true);
-  for (const CovisibilityEdge& edge : currentKeyFrame->covisibility) {
-    const KeyFrame* neighbor = map.keyFrame(edge.keyFrame);
-    if (neighbor != nullptr && !keyFrameIndex.contains(neighbor->serial)) {
-      addKeyFrame(edge.keyFrame, *neighbor, true);
-    }
   }
-  const std::size_t numLocal = input.keyFrames.size();
 
-  // Local points: everything the local keyframes observe.
-  for (std::size_t k = 0; k < numLocal; ++k) {
-    const KeyFrame* keyFrame = map.keyFrame(input.keyFrames.at(k));
-    if (keyFrame == nullptr) {
-      continue;
-    }
-    for (const MapPointId pointId : keyFrame->points) {
-      const MapPoint* point = map.mapPoint(pointId);
-      if (point == nullptr || pointIndex.contains(point->serial)) {
+  /// Local points: everything the first `numLocal` keyframes observe.
+  void addLocalPoints(std::size_t numLocal) {
+    for (std::size_t k = 0; k < numLocal; ++k) {
+      const KeyFrame* keyFrame = map->keyFrame(input.keyFrames.at(k));
+      if (keyFrame == nullptr) {
         continue;
       }
-      pointIndex.emplace(point->serial, static_cast<std::uint32_t>(input.points.size()));
-      input.points.push_back(pointId);
-      input.problem.points.push_back(point->positionW);
+      for (const MapPointId pointId : keyFrame->points) {
+        const MapPoint* point = map->mapPoint(pointId);
+        if (point == nullptr || pointIndex.contains(point->serial)) {
+          continue;
+        }
+        pointIndex.emplace(point->serial, static_cast<std::uint32_t>(input.points.size()));
+        input.points.push_back(pointId);
+        input.problem.points.push_back(point->positionW);
+      }
     }
-  }
-  if (input.points.empty()) {
-    return std::nullopt;
   }
 
-  // Observations of the local points; keyframes outside the local set that see them become fixed keyframes.
-  for (std::size_t pi = 0; pi < input.points.size(); ++pi) {
-    const MapPoint* point = map.mapPoint(input.points.at(pi));
-    if (point == nullptr) {
-      continue;
-    }
-    for (const MapObservation& observation : point->observations) {
-      const KeyFrame* keyFrame = map.keyFrame(observation.keyFrame);
+  /// Observations of one local point; keyframes outside the local set that see it become fixed keyframes.
+  void addObservations(std::size_t pointIdx, const MapPoint& point) {
+    for (const MapObservation& observation : point.observations) {
+      const KeyFrame* keyFrame = map->keyFrame(observation.keyFrame);
       if (keyFrame == nullptr || observation.keypoint >= keyFrame->keypoints.size() ||
           observation.keypoint >= keyFrame->uRight.size()) {
         continue;
@@ -108,19 +83,56 @@ std::optional<LocalBaInput> buildLocalBaInput(const Map& map, KeyFrameId current
       const cv::KeyPoint& keypoint = keyFrame->keypoints.at(observation.keypoint);
       optim::BaObservation obs;
       obs.keyFrame = keyFrameIndex.at(keyFrame->serial);
-      obs.point = static_cast<std::uint32_t>(pi);
+      obs.point = static_cast<std::uint32_t>(pointIdx);
       obs.uv = {static_cast<double>(keypoint.pt.x), static_cast<double>(keypoint.pt.y)};
       obs.uRight = static_cast<double>(keyFrame->uRight.at(observation.keypoint));
       obs.invSigma2 = inverseSigma2(*keyFrame, keypoint.octave);
       input.problem.observations.push_back(obs);
     }
   }
-  return input;
+};
+
+}  // namespace
+
+std::optional<LocalBaInput> buildLocalBaInput(const Map& map, KeyFrameId current) {
+  const KeyFrame* currentKeyFrame = map.keyFrame(current);
+  if (currentKeyFrame == nullptr) {
+    return std::nullopt;
+  }
+
+  InputBuilder builder(map);
+  builder.input.camera = {.fx = currentKeyFrame->camera.fx,
+                          .fy = currentKeyFrame->camera.fy,
+                          .cx = currentKeyFrame->camera.cx,
+                          .cy = currentKeyFrame->camera.cy,
+                          .bf = currentKeyFrame->camera.bf};
+  builder.oldest = oldestKeyFrameSerial(map);
+
+  // Local keyframes: current first, then its covisible neighbors (strongest first).
+  builder.addKeyFrame(current, *currentKeyFrame, true);
+  for (const CovisibilityEdge& edge : currentKeyFrame->covisibility) {
+    const KeyFrame* neighbor = map.keyFrame(edge.keyFrame);
+    if (neighbor != nullptr && !builder.keyFrameIndex.contains(neighbor->serial)) {
+      builder.addKeyFrame(edge.keyFrame, *neighbor, true);
+    }
+  }
+  builder.addLocalPoints(builder.input.keyFrames.size());
+  if (builder.input.points.empty()) {
+    return std::nullopt;
+  }
+
+  for (std::size_t pointIdx = 0; pointIdx < builder.input.points.size(); ++pointIdx) {
+    const MapPoint* point = map.mapPoint(builder.input.points.at(pointIdx));
+    if (point != nullptr) {
+      builder.addObservations(pointIdx, *point);
+    }
+  }
+  return std::move(builder.input);
 }
 
 LocalBaApplyStats applyLocalBa(Map& map, const LocalBaInput& input, const optim::LocalBaResult& result) {
   LocalBaApplyStats stats;
-  if (result.stopped || result.poses.size() != input.keyFrames.size() || result.points.size() != input.points.size()) {
+  if (result.poses.size() != input.keyFrames.size() || result.points.size() != input.points.size()) {
     return stats;
   }
   for (std::size_t k = 0; k < input.keyFrames.size(); ++k) {
@@ -131,8 +143,8 @@ LocalBaApplyStats applyLocalBa(Map& map, const LocalBaInput& input, const optim:
       ++stats.posesUpdated;
     }
   }
-  for (std::size_t pi = 0; pi < input.points.size(); ++pi) {
-    if (map.setMapPointPosition(input.points.at(pi), result.points.at(pi))) {
+  for (std::size_t pointIdx = 0; pointIdx < input.points.size(); ++pointIdx) {
+    if (map.setMapPointPosition(input.points.at(pointIdx), result.points.at(pointIdx))) {
       ++stats.pointsUpdated;
     }
   }

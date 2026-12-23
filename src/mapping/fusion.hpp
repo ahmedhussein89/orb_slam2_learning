@@ -76,6 +76,11 @@ struct FusionStats final {
 /// @param current The keyframe whose neighborhood is fused (the newest keyframe).
 [[nodiscard]] FusionPlan searchInNeighbors(const Map& map, KeyFrameId current, const FusionParams& params = {});
 
+/// The keyframes `searchInNeighbors` looks at, for `Map::extract` (compute without a lock): `current`, its first-level
+/// neighbors and their second-level neighbors. Empty for a stale `current`. Hold the shared lock.
+[[nodiscard]] std::vector<KeyFrameId> fusionNeighborhood(const Map& map, KeyFrameId current,
+                                                         const FusionParams& params = {});
+
 /// Read side, one target: projects `candidates` (map points, any keyframes) into `target` with the target's own pose
 /// and appends the merges and links to `plan`, with the same rules and settings as `searchInNeighbors` (`radius` is the
 /// search radius: loop closing uses 4). Candidates the target already observes are skipped. Used by loop closing to

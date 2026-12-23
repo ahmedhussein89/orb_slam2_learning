@@ -37,6 +37,7 @@ constexpr double kShrinkFactor = 0.2;
 constexpr double kPoseTolerance = 0.01;
 constexpr double kPointTolerance = 0.03;
 constexpr int kPoseDof = 6;
+constexpr int kStopIteration = 1;
 constexpr int kSeedConverge = 1;
 constexpr int kSeedFixed = 2;
 constexpr int kSeedOutlier = 3;
@@ -198,7 +199,7 @@ TEST(LocalBa, ObservationBehindTheCameraAndBadIndexAreOutliers) {
 
 TEST(LocalBa, StopTokenSetBeforeTheCallAbortsWithoutChange) {
   const Scene scene = makeScene(kSeedStop);
-  std::stop_source source;
+  std::stop_source const source;
   source.request_stop();
   const LocalBaResult result = localBundleAdjustment(scene.problem, kCam, {}, source.get_token());
   EXPECT_TRUE(result.stopped);
@@ -208,6 +209,33 @@ TEST(LocalBa, StopTokenSetBeforeTheCallAbortsWithoutChange) {
   for (std::size_t k = 0; k < result.poses.size(); ++k) {
     EXPECT_EQ(result.poses.at(k).matrix(), scene.problem.keyFrames.at(k).tcw.matrix());
   }
+}
+
+// Stopping mid-solve keeps the iterate Ceres reached (the original writes the partial result back) and skips round 2.
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+TEST(LocalBa, StopMidSolveKeepsTheIterateAndSkipsRoundTwo) {
+  const Scene scene = makeScene(kSeedStop);
+  std::vector<Sophus::SE3d> startPoses;
+  startPoses.reserve(scene.problem.keyFrames.size());
+  for (const BaKeyFrame& keyFrame : scene.problem.keyFrames) {
+    startPoses.push_back(keyFrame.tcw);
+  }
+  std::stop_source source;
+  int calls = 0;
+  LocalBaParams params;
+  params.onIteration = [&](int iteration) {
+    ++calls;
+    if (iteration >= kStopIteration) {
+      source.request_stop();
+    }
+  };
+  const LocalBaResult result = localBundleAdjustment(scene.problem, kCam, params, source.get_token());
+  EXPECT_TRUE(result.stopped);
+  EXPECT_EQ(calls, kStopIteration + 1);  // round 1 only: round 2 would call the hook again
+  EXPECT_LT(meanPoseError(result.poses, scene.truePoses), meanPoseError(startPoses, scene.truePoses));
+  EXPECT_LT(meanPointError(result.points, scene.truePoints), meanPointError(scene.problem.points, scene.truePoints));
+  EXPECT_EQ(result.numInliers + static_cast<int>(result.outliers.size()),
+            static_cast<int>(scene.problem.observations.size()));  // classified from the partial iterate
 }
 
 TEST(LocalBa, NothingToOptimizeWhenAllKeyFramesAreFixed) {

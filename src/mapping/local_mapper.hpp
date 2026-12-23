@@ -31,8 +31,9 @@ using LocalMappingStep =
 ///
 /// Cancellation of BA: each keyframe is processed with its own stop token. It fires when (a) a newer keyframe is
 /// inserted while this one runs (`insertKeyFrame`, `interruptBa`), (b) more keyframes were already waiting when this
-/// one was taken (the original runs BA only when the queue is empty), or (c) the worker is stopped. A cancelled BA is
-/// not applied; the other stages of the keyframe still run.
+/// one was taken (the original runs BA only when the queue is empty), or (c) the worker is stopped. The token is also
+/// the backlog signal of `processKeyFrame`: once it fired, fusion, BA and keyframe culling are skipped. A BA that is
+/// interrupted mid-solve still writes back its partial result, as in the original.
 class LocalMapper final {
  public:
   /// @param map Shared with tracking; must outlive the mapper.

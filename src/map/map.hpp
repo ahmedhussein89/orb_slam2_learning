@@ -14,11 +14,14 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace orb {
+
+struct MapExtract;
 
 /// The map: keyframes and map points in two slot-map arenas, linked by generational IDs (docs/architecture.md,
 /// section 4). Observations are stored on both sides (`KeyFrame::points` and `MapPoint::observations`); every change
@@ -86,6 +89,15 @@ class Map final {
   /// @param point Point to count.
   /// @param stereoWeight Weight of a stereo observation.
   [[nodiscard]] int weightedObservations(MapPointId point, int stereoWeight = 2) const;
+
+  /// Detached copy of `keyFrames` (stale IDs skipped) and every map point they observe, for computing without a lock
+  /// (read -> compute -> apply). The copy is a `Map` of its own with its own IDs (translate with the tables of
+  /// `MapExtract`). Serials, poses, covisibility weights and the spanning tree links are kept; whatever points outside
+  /// the copied keyframes (covisibility edges, observations, parents) is dropped. A search over the copy therefore
+  /// sees the same keyframes and points as one over the map only if `keyFrames` holds everything it touches: choose
+  /// the set from what the algorithm visits. The bag of words is not copied, the descriptors are shared (immutable).
+  /// @param keyFrames Keyframes to copy.
+  [[nodiscard]] MapExtract extract(std::span<const KeyFrameId> keyFrames) const;
 
   /// Debug check of the map invariants: observations agree on both sides, every ID in the map is live, every point has
   /// at least one observation and its reference keyframe among them, at most one observation per keyframe and point,
@@ -171,6 +183,23 @@ class Map final {
   void checkSpanningTree(std::vector<std::string>& out) const;
   /// Sorts edges by weight (descending), then serial (ascending).
   static void sortEdges(std::vector<CovisibilityEdge>& edges);
+  /// The (orphan, candidate parent) pair with the most shared points; weight 0 if no orphan touches a candidate.
+  struct OrphanLink final {
+    int weight = 0;
+    std::size_t orphan = 0;  ///< Index into the orphans.
+    KeyFrameId parent;
+  };
+  [[nodiscard]] OrphanLink strongestOrphanLink(std::span<const KeyFrameId> orphans,
+                                               std::span<const KeyFrameId> candidates) const;
+  /// Removes the oldest of `orphans` from it, makes it the new spanning tree root and returns it (invalid if none).
+  KeyFrameId promoteOldestOrphan(std::vector<KeyFrameId>& orphans);
+  /// Shared map point count per other keyframe for the points of `keyFrame` (ordered by ID: no dependence on hashing).
+  [[nodiscard]] std::map<KeyFrameId, int> sharedPointCounts(KeyFrameId handle, const KeyFrame& keyFrame) const;
+  /// Replaces the edges of `handle` by `edges` and mirrors them into the neighbors (old edges are dropped first).
+  void mirrorCovisibility(KeyFrameId handle, std::vector<CovisibilityEdge> edges);
+  /// Appends one message per violation found in one keyframe / one map point (used by `invariantViolations`).
+  void checkKeyFrame(KeyFrameId handle, const KeyFrame& keyFrame, std::vector<std::string>& out) const;
+  void checkMapPoint(MapPointId handle, const MapPoint& point, std::vector<std::string>& out) const;
 
   SlotMap<KeyFrame> keyFrameArena;
   SlotMap<MapPoint> mapPointArena;
@@ -179,6 +208,20 @@ class Map final {
   std::map<KeyFrameId, ErasedKeyFrame> erasedKeyFrames;  ///< Kept for `resolveReference`; `clear` empties it.
   std::uint64_t nextSerial = 1;                          ///< Shared by keyframes and points; only goes up.
   std::uint64_t mapRevision = 0;
+};
+
+/// A part of a map copied by `Map::extract`. `map` has fresh IDs (slot index = position in the tables); the tables
+/// give the original ID of each copied object and back. Translating an ID the extract does not hold gives an invalid
+/// ID.
+struct MapExtract final {
+  Map map;
+  std::vector<KeyFrameId> keyFrameOrigins;  ///< Original ID of each copied keyframe, by slot index.
+  std::vector<MapPointId> pointOrigins;     ///< Original ID of each copied map point, by slot index.
+
+  [[nodiscard]] KeyFrameId original(KeyFrameId copied) const;
+  [[nodiscard]] MapPointId original(MapPointId copied) const;
+  [[nodiscard]] KeyFrameId copyOf(KeyFrameId original) const;
+  [[nodiscard]] MapPointId copyOf(MapPointId original) const;
 };
 
 /// The map behind one `std::shared_mutex` (docs/architecture.md, section 7). Readers get a const map under a shared

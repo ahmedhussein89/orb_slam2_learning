@@ -1,27 +1,47 @@
 #include "tracking/tracker.hpp"
 
+#include "bow/vocabulary.hpp"
 #include "bow_test_util.hpp"
+#include "core/stereo_camera.hpp"
+#include "features/brief_pattern.hpp"
+#include "features/keypoint_grid.hpp"
 #include "features/orb_extractor.hpp"
+#include "map/frame.hpp"
+#include "map/keyframe.hpp"
 #include "map/map.hpp"
+#include "map/map_point.hpp"
+#include "mapping/local_mapper.hpp"
+#include "mapping/local_mapping.hpp"
 #include "test_images.hpp"
 #include "tracking/motion_model.hpp"
+#include "wait_util.hpp"
 
 #include <gtest/gtest.h>
-#include <opencv2/core.hpp>
+#include <opencv2/core/hal/interface.h>
+#include <opencv2/core/types.hpp>
 #include <sophus/se3.hpp>
+#include <sophus/so3.hpp>
 
 #include <Eigen/Core>
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+
+// Test data and assertions: the numbers are fixture values (camera, step sizes, counts), the indices come from loops
+// over containers of known size (a wrong one fails the test), and gtest macros expand to branches that inflate the
+// complexity of every TestBody and lambda.
+// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers,cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,readability-function-cognitive-complexity)
 
 namespace {
 
@@ -37,13 +57,14 @@ orb::Frame handMadeFrame(const std::vector<float>& depths) {
   frame.thDepth = 35.0 * frame.camera.baseline();
   frame.descriptors = cv::Mat(static_cast<int>(depths.size()), orb::kDescriptorBytes, CV_8UC1);
   for (std::size_t i = 0; i < depths.size(); ++i) {
-    cv::KeyPoint kp;
-    kp.pt = {50.0F + 5.0F * static_cast<float>(i), 100.0F};
-    kp.octave = static_cast<int>(i % 3);
-    kp.angle = static_cast<float>(i);
-    frame.keypoints.push_back(kp);
+    cv::KeyPoint keyPoint;
+    keyPoint.pt = {50.0F + (5.0F * static_cast<float>(i)), 100.0F};
+    keyPoint.octave = static_cast<int>(i % 3);
+    keyPoint.angle = static_cast<float>(i);
+    frame.keypoints.push_back(keyPoint);
     frame.depth.push_back(depths[i]);
-    frame.uRight.push_back(depths[i] > 0.0F ? kp.pt.x - static_cast<float>(frame.camera.bf) / depths[i] : -1.0F);
+    frame.uRight.push_back(depths[i] > 0.0F ? keyPoint.pt.x - (static_cast<float>(frame.camera.bf) / depths[i])
+                                            : -1.0F);
     frame.descriptors.row(static_cast<int>(i)).setTo(cv::Scalar(static_cast<double>(i)));
   }
   frame.grid = orb::buildKeypointGrid(
@@ -53,9 +74,11 @@ orb::Frame handMadeFrame(const std::vector<float>& depths) {
 }
 
 /// The keyframe of a live ID; throws (a test failure) for a stale one, so the tests never dereference null.
-const orb::KeyFrame& keyFrameOf(const orb::Map& map, orb::KeyFrameId id) {
-  const orb::KeyFrame* keyFrame = map.keyFrame(id);
-  if (keyFrame == nullptr) throw std::runtime_error("stale keyframe ID");
+const orb::KeyFrame& keyFrameOf(const orb::Map& map, orb::KeyFrameId keyFrameId) {
+  const orb::KeyFrame* keyFrame = map.keyFrame(keyFrameId);
+  if (keyFrame == nullptr) {
+    throw std::runtime_error("stale keyframe ID");
+  }
   return *keyFrame;
 }
 
@@ -65,22 +88,22 @@ const orb::KeyFrame& keyFrameOf(const orb::Map& map, orb::KeyFrameId id) {
 
 TEST(MotionModel, ConstantVelocitySequenceIsPredictedExactly) {
   // Poses T_k = V^k * T_0 with a fixed camera-to-camera motion V (rotation and translation).
-  const Sophus::SE3d v(Sophus::SO3d::exp(Eigen::Vector3d(0.01, -0.02, 0.015)), Eigen::Vector3d(0.05, -0.01, 0.1));
-  const Sophus::SE3d t0(Sophus::SO3d::exp(Eigen::Vector3d(0.3, 0.1, -0.2)), Eigen::Vector3d(1.0, 2.0, 3.0));
-  const Sophus::SE3d t1 = v * t0;
-  const Sophus::SE3d t2 = v * t1;
-  const Sophus::SE3d t3 = v * t2;
+  const Sophus::SE3d step(Sophus::SO3d::exp(Eigen::Vector3d(0.01, -0.02, 0.015)), Eigen::Vector3d(0.05, -0.01, 0.1));
+  const Sophus::SE3d pose0(Sophus::SO3d::exp(Eigen::Vector3d(0.3, 0.1, -0.2)), Eigen::Vector3d(1.0, 2.0, 3.0));
+  const Sophus::SE3d pose1 = step * pose0;
+  const Sophus::SE3d pose2 = step * pose1;
+  const Sophus::SE3d pose3 = step * pose2;
 
-  const Sophus::SE3d velocity = orb::computeVelocity(t2, t1);
-  EXPECT_LT((velocity.inverse() * v).log().norm(), 1e-12);
-  EXPECT_LT((orb::predictPose(velocity, t2).inverse() * t3).log().norm(), 1e-12);
+  const Sophus::SE3d velocity = orb::computeVelocity(pose2, pose1);
+  EXPECT_LT((velocity.inverse() * step).log().norm(), 1e-12);
+  EXPECT_LT((orb::predictPose(velocity, pose2).inverse() * pose3).log().norm(), 1e-12);
 }
 
 TEST(MotionModel, PureTranslationMovesTheCameraCenterByTheSameStep) {
   // Camera translating along +x of the world by 0.1 m per frame, no rotation: Tcw translation is -x.
-  const Sophus::SE3d t1(Sophus::SO3d(), Eigen::Vector3d(-0.1, 0.0, 0.0));
-  const Sophus::SE3d t2(Sophus::SO3d(), Eigen::Vector3d(-0.2, 0.0, 0.0));
-  const Sophus::SE3d predicted = orb::predictPose(orb::computeVelocity(t2, t1), t2);
+  const Sophus::SE3d pose1(Sophus::SO3d(), Eigen::Vector3d(-0.1, 0.0, 0.0));
+  const Sophus::SE3d pose2(Sophus::SO3d(), Eigen::Vector3d(-0.2, 0.0, 0.0));
+  const Sophus::SE3d predicted = orb::predictPose(orb::computeVelocity(pose2, pose1), pose2);
   const Eigen::Vector3d center = predicted.inverse().translation();
   EXPECT_NEAR(center.x(), 0.3, 1e-12);
   EXPECT_NEAR(center.y(), 0.0, 1e-12);
@@ -88,10 +111,10 @@ TEST(MotionModel, PureTranslationMovesTheCameraCenterByTheSameStep) {
 }
 
 TEST(MotionModel, ZeroVelocityPredictsTheSamePose) {
-  const Sophus::SE3d t(Sophus::SO3d::exp(Eigen::Vector3d(0.1, 0.2, 0.3)), Eigen::Vector3d(1.0, -2.0, 0.5));
-  const Sophus::SE3d velocity = orb::computeVelocity(t, t);
+  const Sophus::SE3d pose(Sophus::SO3d::exp(Eigen::Vector3d(0.1, 0.2, 0.3)), Eigen::Vector3d(1.0, -2.0, 0.5));
+  const Sophus::SE3d velocity = orb::computeVelocity(pose, pose);
   EXPECT_LT(velocity.log().norm(), 1e-12);
-  EXPECT_LT((orb::predictPose(velocity, t).inverse() * t).log().norm(), 1e-12);
+  EXPECT_LT((orb::predictPose(velocity, pose).inverse() * pose).log().norm(), 1e-12);
 }
 
 // ---- Keyframe decision ------------------------------------------------------------------------------------------
@@ -133,6 +156,25 @@ TEST(KeyFrameDecision, ABusyLocalMappingThreadAcceptsOnlyAShortQueue) {
   EXPECT_FALSE(orb::needNewKeyFrame({.trackedClose = 500, .nonTrackedClose = 0, .inliers = 200, .mapperIdle = false}));
 }
 
+TEST(KeyFrameDecision, ABusyLocalMappingThreadNeedsAStrongReasonNotJustAWeakRatio) {
+  // 50 of 100 reference points (ratio 0.5): enough for an idle mapper (< 0.75) but not for a busy one (needs < 0.25).
+  orb::KeyFrameDecisionInput weak{
+      .trackedClose = 500, .nonTrackedClose = 0, .inliers = 50, .referenceMatches = 100, .mapperQueue = 0};
+  EXPECT_TRUE(orb::needNewKeyFrame(weak));  // idle
+  weak.mapperIdle = false;
+  EXPECT_FALSE(orb::needNewKeyFrame(weak));
+  weak.inliers = 24;  // 0.24 < 0.25
+  EXPECT_TRUE(orb::needNewKeyFrame(weak));
+  weak.inliers = 25;
+  EXPECT_FALSE(orb::needNewKeyFrame(weak));
+  weak.framesSinceKeyFrame = orb::KeyFrameDecisionParams{}.maxFramesSinceKeyFrame - 1;
+  EXPECT_FALSE(orb::needNewKeyFrame(weak));
+  weak.framesSinceKeyFrame = orb::KeyFrameDecisionParams{}.maxFramesSinceKeyFrame;  // long since the last keyframe
+  EXPECT_TRUE(orb::needNewKeyFrame(weak));
+  weak.mapperQueue = orb::KeyFrameDecisionParams{}.maxQueuedKeyFrames;  // a strong reason still needs a short queue
+  EXPECT_FALSE(orb::needNewKeyFrame(weak));
+}
+
 // ---- Map initialization and new points ---------------------------------------------------------------------------
 
 TEST(Tracking, InitializationCreatesAKeyFrameWithOnePointPerStereoKeypointInTheWorldFrame) {
@@ -152,15 +194,15 @@ TEST(Tracking, InitializationCreatesAKeyFrameWithOnePointPerStereoKeypointInTheW
   EXPECT_EQ((keyFrame.tcw.matrix() - tcw.matrix()).norm(), 0.0);
   EXPECT_NE(keyFrame.descriptors.data, frame.descriptors.data);  // own copy
   // Each world point projects back to its keypoint and has the stereo depth in the camera frame.
-  for (const std::size_t i : {0U, 2U, 3U, 5U}) {
-    const orb::MapPoint* point = map.mapPoint(keyFrame.points[i]);
-    ASSERT_NE(point, nullptr) << "keypoint " << i;
+  for (const std::size_t index : {0U, 2U, 3U, 5U}) {
+    const orb::MapPoint* point = map.mapPoint(keyFrame.points[index]);
+    ASSERT_NE(point, nullptr) << "keypoint " << index;
     const Eigen::Vector3d pointCam = tcw * point->positionW;
-    EXPECT_NEAR(pointCam.z(), frame.depth[i], 1e-5);
-    const Eigen::Vector2d uv = frame.camera.project(pointCam);
-    EXPECT_NEAR(uv.x(), frame.keypoints[i].pt.x, 1e-3);
-    EXPECT_NEAR(uv.y(), frame.keypoints[i].pt.y, 1e-3);
-    EXPECT_EQ(point->descriptor[0], static_cast<std::uint8_t>(i));
+    EXPECT_NEAR(pointCam.z(), frame.depth[index], 1e-5);
+    const Eigen::Vector2d pixel = frame.camera.project(pointCam);
+    EXPECT_NEAR(pixel.x(), frame.keypoints[index].pt.x, 1e-3);
+    EXPECT_NEAR(pixel.y(), frame.keypoints[index].pt.y, 1e-3);
+    EXPECT_EQ(point->descriptor[0], static_cast<std::uint8_t>(index));
     EXPECT_EQ(point->referenceKeyFrame, keyFrameId);
   }
   EXPECT_FALSE(keyFrame.points[1].valid());
@@ -201,7 +243,9 @@ TEST(Tracking, LastFrameSearchPointsAreTheMapPointsFirstThenTemporaryPoints) {
   ASSERT_EQ(points.size(), 4U);
   EXPECT_EQ(points.ids[0], lastPoints[3]);
   EXPECT_EQ(points.levels[0], frame.keypoints[3].octave);
-  for (std::size_t i = 1; i < 4; ++i) EXPECT_FALSE(points.ids[i].valid());
+  for (std::size_t i = 1; i < 4; ++i) {
+    EXPECT_FALSE(points.ids[i].valid());
+  }
   EXPECT_NEAR(points.positions[1].z(), 2.0, 1e-6);  // nearest first: keypoint 0 (2 m), 5 (3 m), 2 (4 m)
   EXPECT_NEAR(points.positions[2].z(), 3.0, 1e-6);
   EXPECT_NEAR(points.positions[3].z(), 4.0, 1e-6);
@@ -213,7 +257,7 @@ TEST(Tracking, LastFrameSearchPointsAreTheMapPointsFirstThenTemporaryPoints) {
   map.eraseMapPoint(lastPoints[3]);
   const orb::SearchPoints afterErase = orb::lastFrameSearchPoints(map, frame, Sophus::SE3d(), lastPoints, 100);
   EXPECT_EQ(afterErase.size(), 4U);
-  EXPECT_TRUE(std::ranges::none_of(afterErase.ids, [](orb::MapPointId id) { return id.valid(); }));
+  EXPECT_TRUE(std::ranges::none_of(afterErase.ids, [](orb::MapPointId pointId) { return pointId.valid(); }));
 }
 
 // ---- Tracker on a synthetic stereo sequence --------------------------------------------------------------------
@@ -231,21 +275,23 @@ class PlaneSequence {
   PlaneSequence() : camera(euroc()), wide(orbtest::smoothScene(kHeight, kWidth + 400, 7)) {}
 
   /// Frame k with the camera at x = k * step along the world x axis.
-  [[nodiscard]] orb::Frame frame(int k, double step = kStep) const { return frameAt(k, static_cast<double>(k) * step); }
+  [[nodiscard]] orb::Frame frame(int index, double step = kStep) const {
+    return frameAt(index, static_cast<double>(index) * step);
+  }
 
   /// Frame k (timestamp k seconds) with the camera at x metres along the world x axis.
-  [[nodiscard]] orb::Frame frameAt(int k, double x) const {
-    const double shiftPx = camera.fx * x / kPlaneDepth;
+  [[nodiscard]] orb::Frame frameAt(int index, double xMetres) const {
+    const double shiftPx = camera.fx * xMetres / kPlaneDepth;
     const double disparity = camera.bf / kPlaneDepth;
     const cv::Mat left = orbtest::sidewaysView(wide, kWidth, 100.0 + shiftPx);
     const cv::Mat right = orbtest::sidewaysView(wide, kWidth, 100.0 + shiftPx + disparity);
-    return orb::buildFrame(left, right, 1000000000LL * k, camera, extractor);
+    return orb::buildFrame(left, right, 1000000000LL * index, camera, extractor);
   }
 
   /// A frame without texture: no keypoints.
-  [[nodiscard]] orb::Frame blankFrame(int k) const {
+  [[nodiscard]] orb::Frame blankFrame(int index) const {
     const cv::Mat gray(kHeight, kWidth, CV_8UC1, cv::Scalar(128));
-    return orb::buildFrame(gray, gray, 1000000000LL * k, camera, extractor);
+    return orb::buildFrame(gray, gray, 1000000000LL * index, camera, extractor);
   }
 
   orb::StereoCamera camera;
@@ -285,7 +331,9 @@ TEST(Tracker, FollowsALateralTranslationOverTwentyFrames) {
   for (int k = 0; k < 21; ++k) {
     const orb::TrackingResult result = tracker.track(sequence.frame(k));
     ASSERT_EQ(result.state, orb::TrackingState::ok) << "frame " << k;
-    if (k == 0) continue;
+    if (k == 0) {
+      continue;
+    }
     EXPECT_GE(result.numInliers, 10) << "frame " << k;
 
     // Truth: the camera centre is at (k * step, 0, 0) and the orientation is unchanged.
@@ -300,15 +348,15 @@ TEST(Tracker, FollowsALateralTranslationOverTwentyFrames) {
 
 TEST(Tracker, IsDeterministic) {
   const PlaneSequence sequence;
-  orb::Tracker a;
-  orb::Tracker b;
+  orb::Tracker first;
+  orb::Tracker second;
   for (int k = 0; k < 6; ++k) {
     const orb::Frame frame = sequence.frame(k);
-    const orb::TrackingResult ra = a.track(frame);
-    const orb::TrackingResult rb = b.track(frame);
-    EXPECT_EQ(ra.numMatches, rb.numMatches);
-    EXPECT_EQ(ra.numInliers, rb.numInliers);
-    EXPECT_EQ((ra.tcw.matrix() - rb.tcw.matrix()).norm(), 0.0);
+    const orb::TrackingResult firstResult = first.track(frame);
+    const orb::TrackingResult secondResult = second.track(frame);
+    EXPECT_EQ(firstResult.numMatches, secondResult.numMatches);
+    EXPECT_EQ(firstResult.numInliers, secondResult.numInliers);
+    EXPECT_EQ((firstResult.tcw.matrix() - secondResult.tcw.matrix()).norm(), 0.0);
   }
 }
 
@@ -316,7 +364,9 @@ TEST(Tracker, FrameWithoutTextureIsLostAndTrackingRecoversAtThePreviousPlace) {
   const PlaneSequence sequence;
   orb::Tracker tracker;
   orb::TrackingResult last;
-  for (int k = 0; k < 6; ++k) last = tracker.track(sequence.frame(k));
+  for (int k = 0; k < 6; ++k) {
+    last = tracker.track(sequence.frame(k));
+  }
   ASSERT_EQ(last.state, orb::TrackingState::ok);
 
   const orb::TrackingResult lost = tracker.track(sequence.blankFrame(6));
@@ -337,7 +387,9 @@ TEST(Tracker, ReinitializesAtTheLastGoodPoseAfterTooManyLostFrames) {
   params.maxLostFrames = 2;
   orb::Tracker tracker(params);
   orb::TrackingResult last;
-  for (int k = 0; k < 4; ++k) last = tracker.track(sequence.frame(k));
+  for (int k = 0; k < 4; ++k) {
+    last = tracker.track(sequence.frame(k));
+  }
   ASSERT_EQ(last.state, orb::TrackingState::ok);
 
   EXPECT_EQ(tracker.track(sequence.blankFrame(4)).state, orb::TrackingState::lost);
@@ -369,7 +421,9 @@ TEST(Tracker, RecoversFromAWrongMotionPrediction) {
   // accurate anyway.
   const PlaneSequence sequence;
   orb::Tracker tracker;
-  for (int k = 0; k < 6; ++k) ASSERT_EQ(tracker.track(sequence.frame(k)).state, orb::TrackingState::ok);
+  for (int k = 0; k < 6; ++k) {
+    ASSERT_EQ(tracker.track(sequence.frame(k)).state, orb::TrackingState::ok);
+  }
   const orb::TrackingResult result = tracker.track(sequence.frame(3));  // back at x = 0.03
   ASSERT_EQ(result.state, orb::TrackingState::ok);
   EXPECT_NEAR(result.tcw.inverse().translation().x(), 3 * PlaneSequence::kStep, 0.01);
@@ -388,14 +442,14 @@ TEST(Tracker, MotionModelMustPredictWhenTheSearchWindowIsSmallerThanTheMotion) {
   orb::Tracker tracker(params);
 
   const double metresPerPixel = PlaneSequence::kPlaneDepth / sequence.camera.fx;
-  double x = 0.0;
-  ASSERT_EQ(tracker.track(sequence.frameAt(0, x)).state, orb::TrackingState::ok);
+  double xMetres = 0.0;
+  ASSERT_EQ(tracker.track(sequence.frameAt(0, xMetres)).state, orb::TrackingState::ok);
   for (int k = 1; k <= 14; ++k) {
-    x += std::min(static_cast<double>(k), 8.0) * metresPerPixel;  // steps 1, 2, ..., 8, 8, 8, ...
-    const orb::TrackingResult result = tracker.track(sequence.frameAt(k, x));
+    xMetres += std::min(static_cast<double>(k), 8.0) * metresPerPixel;  // steps 1, 2, ..., 8, 8, 8, ...
+    const orb::TrackingResult result = tracker.track(sequence.frameAt(k, xMetres));
     ASSERT_EQ(result.state, orb::TrackingState::ok) << "frame " << k;
     EXPECT_GE(result.numInliers, 20) << "frame " << k;
-    EXPECT_NEAR(result.tcw.inverse().translation().x(), x, 0.005) << "frame " << k;
+    EXPECT_NEAR(result.tcw.inverse().translation().x(), xMetres, 0.005) << "frame " << k;
   }
 }
 
@@ -428,7 +482,9 @@ TEST(Tracker, InsertsKeyFramesThatShareTrackedPointsAndKeepsTheMapConsistent) {
   for (int k = 0; k < 12; ++k) {
     const orb::TrackingResult result = tracker.track(sequence.frame(k, 0.02));
     ASSERT_EQ(result.state, orb::TrackingState::ok) << "frame " << k;
-    if (result.keyFrameInserted) ++inserted;
+    if (result.keyFrameInserted) {
+      ++inserted;
+    }
     EXPECT_NEAR(result.tcw.inverse().translation().x(), 0.02 * k, 0.01) << "frame " << k;
   }
   EXPECT_GE(inserted, 3);
@@ -438,14 +494,16 @@ TEST(Tracker, InsertsKeyFramesThatShareTrackedPointsAndKeepsTheMapConsistent) {
     const std::vector<std::string> violations = map.invariantViolations();
     EXPECT_TRUE(violations.empty()) << (violations.empty() ? std::string{} : violations.front());
     // Consecutive keyframes see the same plane: each has a strong covisibility edge, and points are seen by several.
-    map.keyFrames().forEach([&map](orb::KeyFrameId id, const orb::KeyFrame& keyFrame) {
+    map.keyFrames().forEach([&map](orb::KeyFrameId keyFrameId, const orb::KeyFrame& keyFrame) {
       ASSERT_FALSE(keyFrame.covisibility.empty()) << "keyframe " << keyFrame.serial;
       EXPECT_GE(keyFrame.covisibility.front().weight, orb::Map::kMinCovisibilityWeight);
-      EXPECT_FALSE(map.bestCovisibleKeyFrames(id, 1).empty());
+      EXPECT_FALSE(map.bestCovisibleKeyFrames(keyFrameId, 1).empty());
     });
     std::size_t multiView = 0;
     map.mapPoints().forEach([&multiView](orb::MapPointId, const orb::MapPoint& point) {
-      if (point.observations.size() > 1) ++multiView;
+      if (point.observations.size() > 1) {
+        ++multiView;
+      }
     });
     EXPECT_GT(multiView, 100U);
   });
@@ -468,7 +526,9 @@ TEST(Tracker, LocalBaAfterKeyFrameInsertionRefinesTheMapAndKeepsItConsistent) {
     ASSERT_EQ(result.state, orb::TrackingState::ok) << "frame " << k;
     ASSERT_EQ(baseline.state, orb::TrackingState::ok) << "frame " << k;
     EXPECT_NEAR(result.tcw.inverse().translation().x(), 0.02 * k, 0.02) << "frame " << k;
-    if (result.keyFrameInserted) ++inserted;
+    if (result.keyFrameInserted) {
+      ++inserted;
+    }
   }
   ASSERT_GE(inserted, 3);
   // (The keyframe decisions may differ: BA drops outlier observations, which changes the tracked-point counts.)
@@ -481,11 +541,13 @@ TEST(Tracker, LocalBaAfterKeyFrameInsertionRefinesTheMapAndKeepsItConsistent) {
       EXPECT_TRUE(violations.empty()) << (violations.empty() ? std::string{} : violations.front());
       std::vector<Eigen::Vector3d> positions;
       map.mapPoints().forEach([&](orb::MapPointId, const orb::MapPoint& point) {
-        if (point.observations.size() > 1) positions.push_back(point.positionW);
+        if (point.observations.size() > 1) {
+          positions.push_back(point.positionW);
+        }
       });
-      map.keyFrames().forEach([&map](orb::KeyFrameId id, const orb::KeyFrame& keyFrame) {
+      map.keyFrames().forEach([&map](orb::KeyFrameId keyFrameId, const orb::KeyFrame& keyFrame) {
         ASSERT_FALSE(keyFrame.covisibility.empty()) << "keyframe " << keyFrame.serial;
-        EXPECT_FALSE(map.bestCovisibleKeyFrames(id, 1).empty());
+        EXPECT_FALSE(map.bestCovisibleKeyFrames(keyFrameId, 1).empty());
       });
       return positions;
     });
@@ -501,7 +563,10 @@ TEST(Tracker, LocalBaAfterKeyFrameInsertionRefinesTheMapAndKeepsItConsistent) {
   // check the typical point tightly.
   EXPECT_NE(refined, original);
   std::vector<double> errors;
-  for (const Eigen::Vector3d& position : refined) errors.push_back(std::abs(position.z() - PlaneSequence::kPlaneDepth));
+  errors.reserve(refined.size());
+  for (const Eigen::Vector3d& position : refined) {
+    errors.push_back(std::abs(position.z() - PlaneSequence::kPlaneDepth));
+  }
   std::ranges::sort(errors);
   EXPECT_LT(errors[errors.size() / 2], 0.1);
   EXPECT_LT(errors.back(), 1.0);
@@ -525,8 +590,8 @@ TEST(Tracker, LocalMappingKeepsTheMapConsistentAndCountsPointSearches) {
     EXPECT_NEAR(result.tcw.inverse().translation().x(), 0.02 * k, 0.02) << "frame " << k;
     plain.track(frame);
   }
-  const auto counters = [](const orb::Tracker& t) {
-    return t.map().read([](const orb::Map& map) {
+  const auto counters = [](const orb::Tracker& pose) {
+    return pose.map().read([](const orb::Map& map) {
       EXPECT_TRUE(map.invariantViolations().empty());
       int maxVisible = 0;
       int maxFound = 0;
@@ -549,7 +614,9 @@ TEST(Tracking, LocalMapIsTheObservingKeyFramePlusItsCovisibleNeighborAndTheirUnm
   orb::TrackerParams params;
   params.keyFrame.maxTrackedClose = 1000000;  // a keyframe on most frames (see the test above)
   orb::Tracker tracker(params);
-  for (int k = 0; k < 8; ++k) ASSERT_EQ(tracker.track(sequence.frame(k, 0.02)).state, orb::TrackingState::ok);
+  for (int k = 0; k < 8; ++k) {
+    ASSERT_EQ(tracker.track(sequence.frame(k, 0.02)).state, orb::TrackingState::ok);
+  }
   const orb::Frame frame = sequence.frame(8, 0.02);
 
   tracker.map().read([&](const orb::Map& map) {
@@ -557,10 +624,10 @@ TEST(Tracking, LocalMapIsTheObservingKeyFramePlusItsCovisibleNeighborAndTheirUnm
     // The newest keyframe and the points only it observes (created there): they vote for it alone.
     orb::KeyFrameId newest;
     std::uint64_t newestSerial = 0;
-    map.keyFrames().forEach([&](orb::KeyFrameId id, const orb::KeyFrame& keyFrame) {
+    map.keyFrames().forEach([&](orb::KeyFrameId keyFrameId, const orb::KeyFrame& keyFrame) {
       if (keyFrame.serial > newestSerial) {
         newestSerial = keyFrame.serial;
-        newest = id;
+        newest = keyFrameId;
       }
     });
     const orb::KeyFrame& keyFrame = keyFrameOf(map, newest);
@@ -568,7 +635,9 @@ TEST(Tracking, LocalMapIsTheObservingKeyFramePlusItsCovisibleNeighborAndTheirUnm
     std::size_t nMatched = 0;
     for (std::size_t i = 0; i < keyFrame.points.size() && nMatched < 50; ++i) {
       const orb::MapPoint* point = map.mapPoint(keyFrame.points[i]);
-      if (point == nullptr || point->observations.size() != 1) continue;
+      if (point == nullptr || point->observations.size() != 1) {
+        continue;
+      }
       framePoints[nMatched++] = keyFrame.points[i];  // keypoint index of the frame does not matter here
     }
     ASSERT_EQ(nMatched, 50U);
@@ -604,17 +673,19 @@ TEST(Tracking, ReferenceMatchesCountWeightedObservations) {
   orb::TrackerParams params;
   params.keyFrame.maxTrackedClose = 1000000;  // a keyframe on most frames
   orb::Tracker tracker(params);
-  for (int k = 0; k < 8; ++k) ASSERT_EQ(tracker.track(sequence.frame(k, 0.02)).state, orb::TrackingState::ok);
+  for (int k = 0; k < 8; ++k) {
+    ASSERT_EQ(tracker.track(sequence.frame(k, 0.02)).state, orb::TrackingState::ok);
+  }
   const orb::Frame frame = sequence.frame(8, 0.02);
 
   tracker.map().read([&](const orb::Map& map) {
     ASSERT_GT(map.keyFrames().size(), 2U);
     orb::KeyFrameId newest;
     std::uint64_t newestSerial = 0;
-    map.keyFrames().forEach([&](orb::KeyFrameId id, const orb::KeyFrame& keyFrame) {
+    map.keyFrames().forEach([&](orb::KeyFrameId keyFrameId, const orb::KeyFrame& keyFrame) {
       if (keyFrame.serial > newestSerial) {
         newestSerial = keyFrame.serial;
-        newest = id;
+        newest = keyFrameId;
       }
     });
     const orb::KeyFrame& keyFrame = keyFrameOf(map, newest);
@@ -622,7 +693,9 @@ TEST(Tracking, ReferenceMatchesCountWeightedObservations) {
     int plain = 0;
     for (const orb::MapPointId pointId : keyFrame.points) {
       const orb::MapPoint* point = map.mapPoint(pointId);
-      if (point == nullptr) continue;
+      if (point == nullptr) {
+        continue;
+      }
       weighted += map.weightedObservations(pointId) >= 3 ? 1 : 0;
       plain += point->observations.size() >= 3 ? 1 : 0;
     }
@@ -686,9 +759,13 @@ TEST(Relocalization, KeyFramesGetTheirBagOfWordsAndAreIndexedOnlyWithAVocabulary
 TEST(Relocalization, WithoutAVocabularyTheMapIsDroppedAndTheJumpIsNotRecovered) {
   const PlaneSequence sequence;
   orb::Tracker tracker;
-  for (int k = 0; k < kTracked; ++k) ASSERT_EQ(tracker.track(sequence.frame(k)).state, orb::TrackingState::ok);
+  for (int k = 0; k < kTracked; ++k) {
+    ASSERT_EQ(tracker.track(sequence.frame(k)).state, orb::TrackingState::ok);
+  }
   const orb::Frame blank = sequence.blankFrame(kTracked);
-  for (int k = 0; k < kDroppedFrames; ++k) tracker.track(blank);
+  for (int k = 0; k < kDroppedFrames; ++k) {
+    tracker.track(blank);
+  }
   // The map was dropped after 10 lost frames; the next frame starts a new map at the last good pose, not at x = 1 m.
   const orb::TrackingResult result = tracker.track(sequence.frameAt(100, kJump));
   EXPECT_FALSE(result.relocalized);
@@ -698,7 +775,9 @@ TEST(Relocalization, WithoutAVocabularyTheMapIsDroppedAndTheJumpIsNotRecovered) 
 TEST(Relocalization, RecoversAfterThirtyDroppedFramesAndThePoseIsRight) {
   const PlaneSequence sequence;
   orb::Tracker tracker(relocalizationParams());
-  for (int k = 0; k < kTracked; ++k) ASSERT_EQ(tracker.track(sequence.frame(k)).state, orb::TrackingState::ok);
+  for (int k = 0; k < kTracked; ++k) {
+    ASSERT_EQ(tracker.track(sequence.frame(k)).state, orb::TrackingState::ok);
+  }
   dropFrames(tracker, sequence, kTracked, kDroppedFrames);
   ASSERT_EQ(tracker.state(), orb::TrackingState::lost);
 
@@ -723,21 +802,21 @@ TEST(Relocalization, RecoversAfterThirtyDroppedFramesAndThePoseIsRight) {
 
 TEST(Relocalization, IsDeterministic) {
   const PlaneSequence sequence;
-  orb::Tracker a(relocalizationParams());
-  orb::Tracker b(relocalizationParams());
+  orb::Tracker first(relocalizationParams());
+  orb::Tracker second(relocalizationParams());
   for (int k = 0; k < kTracked; ++k) {
     const orb::Frame frame = sequence.frame(k);
-    a.track(frame);
-    b.track(frame);
+    first.track(frame);
+    second.track(frame);
   }
-  dropFrames(a, sequence, kTracked, 2);
-  dropFrames(b, sequence, kTracked, 2);
+  dropFrames(first, sequence, kTracked, 2);
+  dropFrames(second, sequence, kTracked, 2);
   const orb::Frame jumped = sequence.frameAt(100, kJump);
-  const orb::TrackingResult ra = a.track(jumped);
-  const orb::TrackingResult rb = b.track(jumped);
-  ASSERT_TRUE(ra.relocalized);
-  EXPECT_EQ(ra.numInliers, rb.numInliers);
-  EXPECT_EQ((ra.tcw.matrix() - rb.tcw.matrix()).norm(), 0.0);
+  const orb::TrackingResult firstResult = first.track(jumped);
+  const orb::TrackingResult secondResult = second.track(jumped);
+  ASSERT_TRUE(firstResult.relocalized);
+  EXPECT_EQ(firstResult.numInliers, secondResult.numInliers);
+  EXPECT_EQ((firstResult.tcw.matrix() - secondResult.tcw.matrix()).norm(), 0.0);
 }
 
 TEST(Relocalization, SwitchedOffTheTrackerDoesNotRelocalizeEvenWithAVocabulary) {
@@ -745,7 +824,9 @@ TEST(Relocalization, SwitchedOffTheTrackerDoesNotRelocalizeEvenWithAVocabulary) 
   orb::TrackerParams params = relocalizationParams();
   params.relocalization = false;
   orb::Tracker tracker(params);
-  for (int k = 0; k < kTracked; ++k) tracker.track(sequence.frame(k));
+  for (int k = 0; k < kTracked; ++k) {
+    tracker.track(sequence.frame(k));
+  }
   dropFrames(tracker, sequence, kTracked, 2);
   EXPECT_FALSE(tracker.track(sequence.frameAt(100, kJump)).relocalized);
 }
@@ -757,84 +838,276 @@ TEST(Relocalization, ATinyMapIsStillDroppedWhenTrackingIsLostForTooLong) {
   orb::TrackerParams params = relocalizationParams();
   params.maxLostFrames = 2;
   orb::Tracker tracker(params);
-  for (int k = 0; k < 4; ++k) tracker.track(sequence.frame(k));
+  for (int k = 0; k < 4; ++k) {
+    tracker.track(sequence.frame(k));
+  }
   ASSERT_LE(keyFrameCount(tracker), 5U);
   const orb::Frame blank = sequence.blankFrame(4);
-  for (int k = 0; k < 4; ++k) tracker.track(blank);
+  for (int k = 0; k < 4; ++k) {
+    tracker.track(blank);
+  }
   EXPECT_EQ(tracker.state(), orb::TrackingState::notInitialized);
 }
 
 // ---- Local mapping on its own thread ----------------------------------------------------------------------------
 
+namespace {
+
+constexpr int kNoKeyFrameLimit = 1000000;  // a keyframe whenever there are enough untracked close points
+constexpr double kStepX = 0.02;            // camera step per frame [m]
+
+/// The viewer's side: a reader that takes the shared lock all the time while tracking and mapping write.
+class MapReader final {
+ public:
+  explicit MapReader(orb::Tracker& tracker)
+      : worker([this, &tracker](const std::stop_token& stop) {
+          while (!stop.stop_requested()) {
+            tracker.map().read([this](const orb::Map& map) {
+              if (!map.invariantViolations().empty()) {
+                violationCount.fetch_add(1);
+              }
+              readCount.fetch_add(1);
+            });
+            std::this_thread::yield();
+          }
+        }) {}
+
+  /// Stops and joins the reader.
+  void stop() {
+    worker.request_stop();
+    worker.join();
+  }
+  [[nodiscard]] int violations() const { return violationCount.load(); }
+  [[nodiscard]] int reads() const { return readCount.load(); }
+
+ private:
+  std::atomic<int> violationCount{0};
+  std::atomic<int> readCount{0};
+  std::jthread worker;  // last: starts after the counters exist
+};
+
+void expectConsistentMap(orb::Tracker& tracker, std::size_t minKeyFrames, std::size_t minPoints) {
+  tracker.map().read([&](const orb::Map& map) {
+    const std::vector<std::string> broken = map.invariantViolations();
+    EXPECT_TRUE(broken.empty()) << (broken.empty() ? std::string{} : broken.front());
+    EXPECT_GE(map.keyFrames().size(), minKeyFrames);
+    EXPECT_GT(map.mapPoints().size(), minPoints);
+  });
+}
+
+}  // namespace
+
+namespace {
+
+/// A local mapping step that does nothing but wait: it returns when released, or (if `obeyToken`) when its BA token
+/// fires. Lets a test keep the mapper busy.
+class HeldStep final {
+ public:
+  explicit HeldStep(bool obeyToken) : obeys(obeyToken) {}
+
+  [[nodiscard]] orb::LocalMappingStep step() {
+    return [this](orb::SharedMap& /*map*/, orb::KeyFrameId /*keyFrame*/, const orb::LocalMappingParams& /*params*/,
+                  const std::stop_token& token) {
+      started.fetch_add(1);
+      while (holding.load()) {
+        if (obeys && token.stop_requested()) {
+          abortedByToken.fetch_add(1);
+          break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      return orb::LocalMappingStats{};
+    };
+  }
+  void release() { holding = false; }
+  [[nodiscard]] int startedCount() const { return started.load(); }
+  [[nodiscard]] int abortedCount() const { return abortedByToken.load(); }
+
+ private:
+  bool obeys;
+  std::atomic<bool> holding{true};
+  std::atomic<int> started{0};
+  std::atomic<int> abortedByToken{0};
+};
+
+/// Releases the held step when it goes out of scope, so a failed ASSERT cannot leave the tracker's destructor waiting.
+class ReleaseOnExit final {
+ public:
+  explicit ReleaseOnExit(HeldStep& held) : step(held) {}
+  ~ReleaseOnExit() { step.release(); }
+  ReleaseOnExit(const ReleaseOnExit&) = delete;
+  ReleaseOnExit& operator=(const ReleaseOnExit&) = delete;
+
+ private:
+  HeldStep& step;
+};
+
+/// Tracks frames 0 .. `count - 1` and returns how many keyframes beyond the initial one were inserted (the ones that
+/// go to the local mapping queue). Every frame must be tracked.
+int trackAndCountQueuedKeyFrames(orb::Tracker& tracker, const PlaneSequence& sequence, int count) {
+  int queued = 0;
+  for (int k = 0; k < count; ++k) {
+    const orb::TrackingResult result = tracker.track(sequence.frame(k, kStepX));
+    EXPECT_EQ(result.state, orb::TrackingState::ok) << "frame " << k;
+    if (k > 0 && result.keyFrameInserted) {
+      ++queued;
+    }
+  }
+  return queued;
+}
+
+}  // namespace
+
 TEST(Threaded, TracksTheSequenceWhileLocalMappingRunsOnItsThreadAndTheMapStaysConsistent) {
   const PlaneSequence sequence;
   orb::TrackerParams params;
-  params.keyFrame.maxTrackedClose = 1000000;  // a keyframe whenever there are enough untracked close points
+  params.keyFrame.maxTrackedClose = kNoKeyFrameLimit;
   params.localMapping = true;
   params.threaded = true;
   orb::Tracker tracker(params);
-
-  // The viewer's side: a reader that takes the shared lock all the time while tracking and mapping write.
-  std::atomic<bool> readerRuns{true};
-  std::atomic<int> violations{0};
-  std::atomic<int> reads{0};
-  std::thread reader([&] {
-    while (readerRuns.load()) {
-      tracker.map().read([&](const orb::Map& map) {
-        if (!map.invariantViolations().empty()) violations.fetch_add(1);
-        reads.fetch_add(1);
-      });
-      std::this_thread::yield();
-    }
-  });
+  MapReader reader(tracker);
 
   constexpr int kFrames = 14;
+  int queued = 0;
   for (int k = 0; k < kFrames; ++k) {
-    const orb::TrackingResult result = tracker.track(sequence.frame(k, 0.02));
+    const orb::TrackingResult result = tracker.track(sequence.frame(k, kStepX));
     ASSERT_EQ(result.state, orb::TrackingState::ok) << "frame " << k;
-    EXPECT_NEAR(result.tcw.inverse().translation().x(), 0.02 * k, 0.03) << "frame " << k;
+    EXPECT_NEAR(result.tcw.inverse().translation().x(), kStepX * k, 0.03) << "frame " << k;
+    if (k > 0 && result.keyFrameInserted) {
+      ++queued;
+    }
   }
   tracker.finish();
-  readerRuns = false;
-  reader.join();
+  reader.stop();
 
-  EXPECT_EQ(violations.load(), 0);
-  EXPECT_GT(reads.load(), 0);
-  tracker.map().read([](const orb::Map& map) {
-    const std::vector<std::string> broken = map.invariantViolations();
-    EXPECT_TRUE(broken.empty()) << (broken.empty() ? std::string{} : broken.front());
-    EXPECT_GE(map.keyFrames().size(), 3U);
-    EXPECT_GT(map.mapPoints().size(), 100U);
-  });
+  // The thread did the work: every queued keyframe went through it.
+  EXPECT_GT(queued, 0);
+  EXPECT_EQ(tracker.processedKeyFrames(), static_cast<std::uint64_t>(queued));
+  EXPECT_EQ(reader.violations(), 0);
+  EXPECT_GT(reader.reads(), 0);
+  constexpr std::size_t kMinKeyFrames = 3;
+  constexpr std::size_t kMinPoints = 100;
+  expectConsistentMap(tracker, kMinKeyFrames, kMinPoints);
 }
 
 TEST(Threaded, FinishWaitsForTheQueueAndSingleThreadModeHasNothingToWaitFor) {
   const PlaneSequence sequence;
   orb::TrackerParams params;
-  params.keyFrame.maxTrackedClose = 1000000;
+  params.keyFrame.maxTrackedClose = kNoKeyFrameLimit;
   params.localMapping = true;
   orb::Tracker single(params);  // `finish` is a no-op without the thread
   single.track(sequence.frame(0));
   single.finish();
+  EXPECT_EQ(single.processedKeyFrames(), 0U);
 
   params.threaded = true;
   orb::Tracker tracker(params);
-  for (int k = 0; k < 6; ++k) tracker.track(sequence.frame(k, 0.02));
+  constexpr int kFrames = 6;
+  const int queued = trackAndCountQueuedKeyFrames(tracker, sequence, kFrames);
   tracker.finish();
+  EXPECT_GT(queued, 0);
+  EXPECT_EQ(tracker.processedKeyFrames(), static_cast<std::uint64_t>(queued));  // nothing left behind finish()
   tracker.map().read([](const orb::Map& map) { EXPECT_TRUE(map.invariantViolations().empty()); });
 }
 
-TEST(Threaded, FlagWithoutLocalMappingDoesNothingAndLoopClosingIsSwitchedOff) {
+TEST(Threaded, FlagWithoutLocalMappingDoesNothing) {
   const PlaneSequence sequence;
   orb::TrackerParams params;
   params.threaded = true;  // no localMapping: nothing to put on a thread
   orb::Tracker tracker(params);
   EXPECT_EQ(tracker.track(sequence.frame(0)).state, orb::TrackingState::ok);
   tracker.finish();
-
-  params.localMapping = true;
-  params.loopClosing = true;  // ignored in threaded mode (needs a vocabulary anyway)
-  orb::Tracker threaded(params);
-  EXPECT_EQ(threaded.track(sequence.frame(0)).state, orb::TrackingState::ok);
-  threaded.finish();
+  EXPECT_EQ(tracker.processedKeyFrames(), 0U);
 }
+
+TEST(Threaded, LoopClosingIsSwitchedOffEvenWithAVocabulary) {
+  const PlaneSequence sequence;
+  orb::TrackerParams params = relocalizationParams();  // with a vocabulary loop closing would run single-threaded
+  params.keyFrame.maxTrackedClose = kNoKeyFrameLimit;
+  params.localMapping = true;
+  params.loopClosing = true;
+  params.threaded = true;
+  orb::Tracker tracker(params);
+  constexpr int kFrames = 8;
+  int queued = 0;
+  for (int k = 0; k < kFrames; ++k) {
+    const orb::TrackingResult result = tracker.track(sequence.frame(k, kStepX));
+    EXPECT_EQ(result.state, orb::TrackingState::ok) << "frame " << k;
+    EXPECT_FALSE(result.loopClosed) << "frame " << k;
+    if (k > 0 && result.keyFrameInserted) {
+      ++queued;
+    }
+  }
+  tracker.finish();
+  EXPECT_EQ(tracker.processedKeyFrames(), static_cast<std::uint64_t>(queued));
+}
+
+// A busy mapper takes keyframes only while fewer than `maxQueuedKeyFrames` wait: the running one plus a full queue is
+// the most that is inserted, then the tracker refuses.
+TEST(Threaded, ABusyMapperWithAFullQueueRefusesFurtherKeyFrames) {
+  const PlaneSequence sequence;
+  HeldStep held(/*obeyToken=*/false);  // ignores insertions, so the queue can fill up
+  orb::TrackerParams params;
+  params.keyFrame.maxTrackedClose = kNoKeyFrameLimit;
+  params.keyFrame.minNonTrackedClose = -1;  // a keyframe is wanted on every frame
+  params.localMapping = true;
+  params.threaded = true;
+  params.localMappingStep = held.step();
+  orb::Tracker tracker(params);
+  const ReleaseOnExit releaseAtEnd(held);
+
+  ASSERT_EQ(tracker.track(sequence.frame(0, kStepX)).state, orb::TrackingState::ok);
+  int queued = 0;
+  constexpr int kFrames = 12;
+  for (int k = 1; k < kFrames; ++k) {
+    const orb::TrackingResult result = tracker.track(sequence.frame(k, kStepX));
+    ASSERT_EQ(result.state, orb::TrackingState::ok) << "frame " << k;
+    queued += result.keyFrameInserted ? 1 : 0;
+    if (k == 1) {
+      ASSERT_TRUE(orb::test::waitUntil([&] { return held.startedCount() == 1; }));  // the mapper is busy from now on
+    }
+  }
+  EXPECT_EQ(queued, 1 + static_cast<int>(orb::KeyFrameDecisionParams{}.maxQueuedKeyFrames));
+
+  held.release();
+  tracker.finish();
+  EXPECT_EQ(tracker.processedKeyFrames(), static_cast<std::uint64_t>(queued));
+}
+
+// Dropping the map while the mapper is busy aborts its BA first: nothing waits for a long BA on a map that goes away.
+TEST(Threaded, DroppingTheMapAbortsTheBusyMappersBaInsteadOfWaitingForIt) {
+  const PlaneSequence sequence;
+  HeldStep held(/*obeyToken=*/true);  // runs until its BA token fires: only `interruptBa` (or a new keyframe) ends it
+  orb::TrackerParams params;
+  params.keyFrame.maxTrackedClose = kNoKeyFrameLimit;
+  params.keyFrame.minNonTrackedClose = -1;
+  params.localMapping = true;
+  params.threaded = true;
+  params.maxLostFrames = 2;
+  params.localMappingStep = held.step();
+  orb::Tracker tracker(params);
+  const ReleaseOnExit releaseAtEnd(held);
+
+  ASSERT_EQ(tracker.track(sequence.frame(0, kStepX)).state, orb::TrackingState::ok);
+  ASSERT_TRUE(tracker.track(sequence.frame(1, kStepX)).keyFrameInserted);
+  ASSERT_TRUE(orb::test::waitUntil([&] { return held.startedCount() == 1; }));
+
+  // Lose tracking: after `maxLostFrames` the map is dropped, which waits for the mapper.
+  std::atomic<bool> done{false};
+  std::jthread lose([&] {
+    constexpr int kLostFrames = 4;
+    for (int k = 0; k < kLostFrames; ++k) {
+      tracker.track(sequence.blankFrame(2 + k));
+    }
+    done = true;
+  });
+  // Generous: a sanitizer build tracks slowly, and a hang (no abort) is the only thing this wait is for.
+  const bool finished = orb::test::waitUntil([&] { return done.load(); }, std::chrono::minutes(2));
+  held.release();  // frees the thread above if the drop waited for the held step (the test fails below)
+  lose.join();
+  EXPECT_TRUE(finished) << "the map drop waited for the BA instead of aborting it";
+  EXPECT_GE(held.abortedCount(), 1);
+  tracker.map().read([](const orb::Map& map) { EXPECT_TRUE(map.invariantViolations().empty()); });
+}
+
+// NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers,cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,readability-function-cognitive-complexity)

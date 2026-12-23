@@ -1,33 +1,62 @@
 #include "tracking/tracker.hpp"
 
+#include "bow/vocabulary.hpp"
+#include "core/bow_types.hpp"
+#include "core/stereo_camera.hpp"
+#include "features/bow_matching.hpp"
+#include "features/brief_pattern.hpp"
+#include "features/keypoint_grid.hpp"
+#include "features/projection_matching.hpp"
+#include "loop/loop_closing.hpp"
+#include "map/frame.hpp"
+#include "map/keyframe.hpp"
+#include "map/keyframe_database.hpp"
+#include "map/map.hpp"
+#include "map/map_point.hpp"
 #include "mapping/local_mapper.hpp"
 #include "mapping/local_mapping.hpp"
+#include "optim/pose_optimizer.hpp"
 #include "tracking/motion_model.hpp"
 
 #include <opencv2/calib3d.hpp>
+#include <opencv2/core/mat.hpp>
+#include <opencv2/core/matx.hpp>
+#include <opencv2/core/types.hpp>
+#include <sophus/se3.hpp>
+#include <spdlog/common.h>
 #include <spdlog/spdlog.h>
 
+#include <Eigen/Core>
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace orb {
+
+// The indices are bounded by the sizes of parallel per-keypoint / per-point arrays checked at the top of each function,
+// and these loops run for every frame: an unchecked access is intended here.
+// NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+
 namespace {
 
 optim::PinholeStereo toPinhole(const StereoCamera& camera) {
   return {.fx = camera.fx, .fy = camera.fy, .cx = camera.cx, .cy = camera.cy, .bf = camera.bf};
 }
 
-const std::uint8_t* descriptorRow(const Frame& frame, std::size_t keypoint) {
-  return frame.descriptors.ptr<std::uint8_t>(static_cast<int>(keypoint));
+std::span<const std::uint8_t> descriptorRow(const Frame& frame, std::size_t keypoint) {
+  return {frame.descriptors.ptr<std::uint8_t>(static_cast<int>(keypoint)), kDescriptorBytes};
 }
 
-void appendDescriptor(SearchPoints& points, const std::uint8_t* descriptor) {
-  points.descriptors.insert(points.descriptors.end(), descriptor, descriptor + kDescriptorBytes);
+void appendDescriptor(SearchPoints& points, std::span<const std::uint8_t> descriptor) {
+  points.descriptors.insert(points.descriptors.end(), descriptor.begin(), descriptor.end());
 }
 
 /// Projection search of all `points` in `frame` with the pose `tcw` and the given matcher settings.
@@ -78,9 +107,10 @@ bool isInView(const Frame& frame, const Sophus::SE3d& tcw, const Eigen::Vector3d
   }
   const Eigen::Vector2d pixel = frame.camera.project(pointCam);
   const ImageBounds& bounds = frame.grid.bounds;
-  const auto u = static_cast<float>(pixel.x());
-  const auto v = static_cast<float>(pixel.y());
-  if (!(u >= bounds.minX && u < bounds.maxX && v >= bounds.minY && v < bounds.maxY)) {
+  const auto pixelU = static_cast<float>(pixel.x());
+  const auto pixelV = static_cast<float>(pixel.y());
+  const bool inside = pixelU >= bounds.minX && pixelU < bounds.maxX && pixelV >= bounds.minY && pixelV < bounds.maxY;
+  if (!inside) {
     return false;
   }
   if (normal == nullptr) {
@@ -90,6 +120,32 @@ bool isInView(const Frame& frame, const Sophus::SE3d& tcw, const Eigen::Vector3d
   return toCamera.dot(*normal) >= static_cast<double>(minViewCos);
 }
 
+/// Pose (world -> camera) of `reference` in the current map, also if it was erased since: the records of erased
+/// keyframes lead to one that is alive. Nullopt if the chain ends without one. Read side.
+std::optional<Sophus::SE3d> referencePose(const Map& map, KeyFrameId reference) {
+  const std::optional<Map::ResolvedReference> resolved = map.resolveReference(reference);
+  if (!resolved) {
+    return std::nullopt;
+  }
+  const KeyFrame* alive = map.keyFrame(resolved->alive);
+  return alive != nullptr ? std::optional<Sophus::SE3d>(resolved->trelative * alive->tcw) : std::nullopt;
+}
+
+/// Counts the close keypoints (valid depth below `thDepth`) with and without a map point into `input`.
+void countCloseKeypoints(const Frame& frame, std::span<const MapPointId> points, KeyFrameDecisionInput& input) {
+  for (std::size_t i = 0; i < frame.keypoints.size(); ++i) {
+    const auto depth = static_cast<double>(frame.depth[i]);
+    if (depth <= 0.0 || depth >= frame.thDepth) {
+      continue;
+    }
+    if (points[i].valid()) {
+      ++input.trackedClose;
+    } else {
+      ++input.nonTrackedClose;
+    }
+  }
+}
+
 }  // namespace
 
 bool needNewKeyFrame(const KeyFrameDecisionInput& input, const KeyFrameDecisionParams& params) {
@@ -97,8 +153,17 @@ bool needNewKeyFrame(const KeyFrameDecisionInput& input, const KeyFrameDecisionP
       input.trackedClose < params.maxTrackedClose && input.nonTrackedClose > params.minNonTrackedClose;
   const bool weakTracking =
       static_cast<double>(input.inliers) < params.referenceRatio * static_cast<double>(input.referenceMatches);
-  const bool mapperAccepts = input.mapperIdle || input.mapperQueue < params.maxQueuedKeyFrames;
-  return (weakTracking || needClose) && input.inliers > params.minInliers && mapperAccepts;
+  if (!(weakTracking || needClose) || input.inliers <= params.minInliers) {
+    return false;
+  }
+  if (input.mapperIdle) {
+    return true;
+  }
+  // A busy local mapper: a short queue and, as in the original, a strong reason on top of the usual one.
+  const bool veryWeakTracking =
+      static_cast<double>(input.inliers) < params.busyReferenceRatio * static_cast<double>(input.referenceMatches);
+  const bool longSinceKeyFrame = input.framesSinceKeyFrame >= params.maxFramesSinceKeyFrame;
+  return input.mapperQueue < params.maxQueuedKeyFrames && (veryWeakTracking || needClose || longSinceKeyFrame);
 }
 
 TrackAttempt trackFromPose(const SearchPoints& points, const Frame& frame, const Sophus::SE3d& initialTcw, float radius,
@@ -192,7 +257,7 @@ SearchPoints lastFrameSearchPoints(const Map& map, const Frame& lastFrame, const
     }
     const cv::KeyPoint& keyPoint = lastFrame.keypoints[i];
     out.positions.push_back(point->positionW);
-    appendDescriptor(out, point->descriptor.data());
+    appendDescriptor(out, point->descriptor);
     out.levels.push_back(keyPoint.octave);
     out.angles.push_back(keyPoint.angle);
     out.ids.push_back(lastPoints[i]);
@@ -215,12 +280,12 @@ SearchPoints lastFrameSearchPoints(const Map& map, const Frame& lastFrame, const
   return out;
 }
 
-LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& tcw,
-                       std::span<const MapPointId> framePoints, KeyFrameId fallbackReference,
-                       const TrackerParams& params) {
-  LocalMap local;
+namespace {
 
-  // K1: keyframes that observe a matched point, with the number of shared points.
+/// K1 votes: keyframes that observe a matched point, with the number of shared points. Falls back to `fallback` (0
+/// votes) if no matched point is observed by a live keyframe.
+std::map<KeyFrameId, int> countKeyFrameVotes(const Map& map, std::span<const MapPointId> framePoints,
+                                             KeyFrameId fallback) {
   std::map<KeyFrameId, int> votes;
   for (const MapPointId pointId : framePoints) {
     const MapPoint* point = map.mapPoint(pointId);
@@ -233,20 +298,21 @@ LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& t
       }
     }
   }
-  if (votes.empty() && map.keyFrame(fallbackReference) != nullptr) {
-    votes[fallbackReference] = 0;
+  if (votes.empty() && map.keyFrame(fallback) != nullptr) {
+    votes[fallback] = 0;
   }
-  if (votes.empty()) {
-    return local;
-  }
+  return votes;
+}
 
-  // K1 in creation order; the reference is the one with the most shared points (ties: the older one).
+/// K1 in creation order into `local.keyFrames`; the reference is the one with the most shared points (ties: the older).
+void orderFirstNeighborhood(const Map& map, const std::map<KeyFrameId, int>& votes, LocalMap& local) {
   struct Voted {
     std::uint64_t serial = 0;
     KeyFrameId id;
     int votes = 0;
   };
   std::vector<Voted> k1Voted;
+  k1Voted.reserve(votes.size());
   for (const auto& [keyFrameId, count] : votes) {
     if (const KeyFrame* keyFrame = map.keyFrame(keyFrameId); keyFrame != nullptr) {
       k1Voted.push_back({.serial = keyFrame->serial, .id = keyFrameId, .votes = count});
@@ -261,8 +327,10 @@ LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& t
       local.reference = voted.id;
     }
   }
+}
 
-  // K2: the strongest covisible neighbor of each K1 keyframe that is not in the local map yet.
+/// K2: the strongest covisible neighbor of each K1 keyframe that is not in the local map yet.
+void addSecondNeighborhood(const Map& map, LocalMap& local, const TrackerParams& params) {
   const std::size_t k1Size = local.keyFrames.size();
   for (std::size_t i = 0; i < k1Size; ++i) {
     if (std::cmp_greater_equal(local.keyFrames.size(), params.maxLocalKeyFrames)) {
@@ -276,19 +344,27 @@ LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& t
       }
     }
   }
+}
 
-  // Reference matches: points of the reference keyframe with enough observations. As in the original the observations
-  // are weighted (a stereo observation counts twice), so two stereo keyframes are enough.
+/// Points of the reference keyframe with enough observations. As in the original the observations are weighted (a
+/// stereo observation counts twice), so two stereo keyframes are enough.
+int countReferenceMatches(const Map& map, KeyFrameId referenceId) {
   const int minObservations = map.keyFrames().size() <= 2 ? 2 : 3;
-  if (const KeyFrame* reference = map.keyFrame(local.reference); reference != nullptr) {
+  int count = 0;
+  if (const KeyFrame* reference = map.keyFrame(referenceId); reference != nullptr) {
     for (const MapPointId pointId : reference->points) {
       if (map.weightedObservations(pointId) >= minObservations) {
-        ++local.referenceMatches;
+        ++count;
       }
     }
   }
+  return count;
+}
 
-  // Local points: those of the local keyframes, once each, in creation order, without the ones already matched.
+/// Points of the local keyframes, once each, in creation order (serial), without the ones already matched.
+std::vector<std::pair<std::uint64_t, MapPointId>> localPointCandidates(const Map& map,
+                                                                       std::span<const KeyFrameId> keyFrames,
+                                                                       std::span<const MapPointId> framePoints) {
   std::vector<MapPointId> matched;
   for (const MapPointId pointId : framePoints) {
     if (pointId.valid()) {
@@ -297,7 +373,7 @@ LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& t
   }
   std::ranges::sort(matched);
   std::vector<std::pair<std::uint64_t, MapPointId>> candidates;
-  for (const KeyFrameId keyFrameId : local.keyFrames) {
+  for (const KeyFrameId keyFrameId : keyFrames) {
     const KeyFrame* keyFrame = map.keyFrame(keyFrameId);
     if (keyFrame == nullptr) {
       continue;
@@ -313,8 +389,13 @@ LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& t
   std::ranges::sort(candidates);
   const auto duplicates = std::ranges::unique(candidates);
   candidates.erase(duplicates.begin(), duplicates.end());
+  return candidates;
+}
 
-  // Frustum check (the projection into the image and the viewing angle are checked by the search).
+/// Frustum check (the projection into the image and the viewing angle are checked by the search): adds the candidates
+/// in front of the camera and inside the point's scale invariance range to `local.points`.
+void addFrustumPoints(const Map& map, const Frame& frame, const Sophus::SE3d& tcw,
+                      std::span<const std::pair<std::uint64_t, MapPointId>> candidates, LocalMap& local) {
   const Eigen::Vector3d center = tcw.inverse().translation();
   for (const auto& [serial, pointId] : candidates) {
     const MapPoint* found = map.mapPoint(pointId);
@@ -330,11 +411,27 @@ LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& t
       continue;
     }
     local.points.positions.push_back(point.positionW);
-    appendDescriptor(local.points, point.descriptor.data());
+    appendDescriptor(local.points, point.descriptor);
     local.points.levels.push_back(predictOctave(point.maxDistance, distance, frame.scaleFactors));
     local.points.normals.emplace_back(-point.normal);  // the matcher wants point -> camera
     local.points.ids.push_back(pointId);
   }
+}
+
+}  // namespace
+
+LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& tcw,
+                       std::span<const MapPointId> framePoints, KeyFrameId fallbackReference,
+                       const TrackerParams& params) {
+  LocalMap local;
+  const std::map<KeyFrameId, int> votes = countKeyFrameVotes(map, framePoints, fallbackReference);
+  if (votes.empty()) {
+    return local;
+  }
+  orderFirstNeighborhood(map, votes, local);
+  addSecondNeighborhood(map, local, params);
+  local.referenceMatches = countReferenceMatches(map, local.reference);
+  addFrustumPoints(map, frame, tcw, localPointCandidates(map, local.keyFrames, framePoints), local);
   return local;
 }
 
@@ -416,13 +513,13 @@ LocalMapResult trackLocalMap(const Frame& frame, const TrackAttempt& attempt, co
 std::vector<RelocalizationCandidate> relocalizationCandidates(const Map& map, const BowVector& bow,
                                                               const CandidateParams& params) {
   std::vector<RelocalizationCandidate> out;
-  for (const KeyFrameId id : map.keyFrameDatabase().detectRelocalizationCandidates(map, bow, params)) {
-    const KeyFrame* keyFrame = map.keyFrame(id);
+  for (const KeyFrameId candidateId : map.keyFrameDatabase().detectRelocalizationCandidates(map, bow, params)) {
+    const KeyFrame* keyFrame = map.keyFrame(candidateId);
     if (keyFrame == nullptr) {
       continue;
     }
     RelocalizationCandidate candidate;
-    candidate.keyFrame = id;
+    candidate.keyFrame = candidateId;
     candidate.keypoints = keyFrame->keypoints;
     candidate.descriptors = keyFrame->descriptors.clone();
     candidate.features = keyFrame->bowFeatures;
@@ -436,7 +533,7 @@ std::vector<RelocalizationCandidate> relocalizationCandidates(const Map& map, co
       candidate.hasPoint[i] = 1;
       candidate.pointOfKeypoint[i] = static_cast<std::int32_t>(candidate.points.size());
       candidate.points.positions.push_back(point->positionW);
-      appendDescriptor(candidate.points, point->descriptor.data());
+      appendDescriptor(candidate.points, point->descriptor);
       candidate.points.levels.push_back(keyFrame->keypoints[i].octave);
       candidate.points.angles.push_back(keyFrame->keypoints[i].angle);
       candidate.points.ids.push_back(keyFrame->points[i]);
@@ -572,6 +669,7 @@ bool relocalizeAgainst(const Frame& frame, const Vocabulary::Transformed& frameB
 
   // 3. Keep the PnP inliers, refine the pose.
   std::vector<PointMatch> good;
+  good.reserve(pnpInliers.size());
   for (const int index : pnpInliers) {
     good.push_back(matches[static_cast<std::size_t>(index)]);
   }
@@ -676,7 +774,7 @@ Tracker::Tracker(const TrackerParams& params) : settings(params), loopCloser(par
       spdlog::warn("threaded local mapping: loop closing is not supported in this mode and stays off");
       settings.loopClosing = false;
     }
-    mapper = std::make_unique<LocalMapper>(sharedMap, settings.localMappingParams);
+    mapper = std::make_unique<LocalMapper>(sharedMap, settings.localMappingParams, settings.localMappingStep);
   }
 }
 
@@ -687,6 +785,8 @@ void Tracker::finish() const {
     mapper->waitIdle();
   }
 }
+
+std::uint64_t Tracker::processedKeyFrames() const { return mapper ? mapper->processed() : 0; }
 
 TrackingResult Tracker::track(const Frame& frame) {
   ++frameSerial;
@@ -726,6 +826,9 @@ TrackingResult Tracker::initialize(const Frame& frame) {
     hasVelocity = false;
     lostFrames = 0;
     referenceKeyFrame = keyFrame;
+    lastReference = keyFrame;
+    lastTcr = Sophus::SE3d();
+    lastKeyFrameFrame = frameSerial;
     lastFrame = frame;
     lastFramePoints = std::move(points);
     result.keyFrameInserted = true;
@@ -737,6 +840,14 @@ TrackingResult Tracker::initialize(const Frame& frame) {
 
 TrackingResult Tracker::trackExisting(const Frame& frame) {
   const bool wasOk = TrackingState::ok == trackerState;
+
+  // The last pose follows its reference keyframe: local mapping may have moved it since the last frame.
+  if (lastReference.valid()) {
+    lastTcw = sharedMap.read([&](const Map& map) {
+      const std::optional<Sophus::SE3d> reference = referencePose(map, lastReference);
+      return reference ? lastTcr * *reference : lastTcw;
+    });
+  }
 
   // Read: the last frame's points. Compute: motion model, else the wide search around the last pose, else (with a
   // vocabulary) relocalization against the map.
@@ -766,13 +877,18 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
   // Read: the local map around the pose found. Compute: match it and optimize again.
   LocalMap localMap;
   LocalMapResult local;
+  std::optional<Sophus::SE3d> trackedReferencePose;
   if (attempt.success) {
     std::vector<MapPointId> matched(frame.keypoints.size());
     for (const ProjectionMatch& match : attempt.inliers) {
       matched[match.keypoint] = attemptPoints.ids[match.candidate];
     }
-    localMap = sharedMap.read(
-        [&](const Map& map) { return buildLocalMap(map, frame, attempt.tcw, matched, referenceKeyFrame, settings); });
+    localMap = sharedMap.read([&](const Map& map) {
+      LocalMap built = buildLocalMap(map, frame, attempt.tcw, matched, referenceKeyFrame, settings);
+      // The reference pose of the same map state as the pose found: the frame's `tcr` must not mix two states.
+      trackedReferencePose = referencePose(map, built.reference.valid() ? built.reference : referenceKeyFrame);
+      return built;
+    });
     local = trackLocalMap(frame, attempt, attemptPoints, localMap.points, settings);
   }
 
@@ -793,14 +909,8 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
     loopClosedOnFrame = false;
     const bool inserted = acceptFrame(frame, local.tcw, std::move(local.points), localMap, numInliers);
     // Pose relative to the reference keyframe: a keyframe is its own reference (identity, whatever local mapping or a
-    // loop did to its pose since); another frame is placed by the reference's pose now.
-    Sophus::SE3d relative;
-    if (!inserted) {
-      relative = sharedMap.read([&](const Map& map) {
-        const KeyFrame* reference = map.keyFrame(referenceKeyFrame);
-        return reference != nullptr ? lastTcw * reference->tcw.inverse() : Sophus::SE3d();
-      });
-    }
+    // loop did to its pose since); another frame is placed by the reference pose of the state it was tracked in.
+    const Sophus::SE3d relative = anchorToReference(inserted, local.tcw, trackedReferencePose);
     return {.state = TrackingState::ok,
             .tcw = lastTcw,
             .numMatches = numMatches,
@@ -812,6 +922,25 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
             .tcr = relative};
   }
 
+  return handleLost(frame, attempt, local);
+}
+
+Sophus::SE3d Tracker::anchorToReference(bool inserted, const Sophus::SE3d& tcw,
+                                        const std::optional<Sophus::SE3d>& trackedReferencePose) {
+  Sophus::SE3d relative;
+  lastReference = referenceKeyFrame;
+  if (inserted) {
+    lastKeyFrameFrame = frameSerial;
+  } else if (trackedReferencePose) {
+    relative = tcw * trackedReferencePose->inverse();
+  } else {
+    lastReference = {};  // no reference to anchor the pose to
+  }
+  lastTcr = relative;
+  return relative;
+}
+
+TrackingResult Tracker::handleLost(const Frame& frame, const TrackAttempt& attempt, const LocalMapResult& local) {
   trackerState = TrackingState::lost;
   hasVelocity = false;
   ++lostFrames;
@@ -822,11 +951,13 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
   if (lostFrames > settings.maxLostFrames && !keepMap) {
     spdlog::warn("frame {}: lost for {} frames, dropping the map", frameSerial, lostFrames);
     if (mapper) {
-      mapper->waitIdle();  // nothing may work on the map that is dropped
+      mapper->interruptBa();  // no point in finishing a BA on a map that is dropped
+      mapper->waitIdle();     // nothing may work on the map that is dropped
     }
     sharedMap.write([](Map& map) { map.clear(); });
     loopCloser = LoopClosing(settings.loopClosingParams);  // its keyframe IDs are stale now
     referenceKeyFrame = {};
+    lastReference = {};
     lastFramePoints.clear();
     trackerState = TrackingState::notInitialized;
     return initialize(frame);
@@ -835,7 +966,8 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
   return {.state = TrackingState::lost,
           .tcw = lastTcw,
           .numMatches = reachedLocalMap ? local.numMatches : attempt.numMatches,
-          .numInliers = reachedLocalMap ? local.numInliers : attempt.numInliers};
+          .numInliers = reachedLocalMap ? local.numInliers : attempt.numInliers,
+          .tcr = {}};
 }
 
 std::optional<Vocabulary::Transformed> Tracker::transformFrame(const Frame& frame) const {
@@ -932,25 +1064,19 @@ bool Tracker::acceptFrame(const Frame& frame, const Sophus::SE3d& tcw, std::vect
   }
 
   KeyFrameDecisionInput input{.inliers = inliers, .referenceMatches = localMap.referenceMatches};
-  for (std::size_t i = 0; i < frame.keypoints.size(); ++i) {
-    const auto depth = static_cast<double>(frame.depth[i]);
-    if (depth <= 0.0 || depth >= frame.thDepth) {
-      continue;
-    }
-    if (points[i].valid()) {
-      ++input.trackedClose;
-    } else {
-      ++input.nonTrackedClose;
-    }
-  }
-  bool insert = needNewKeyFrame(input, settings.keyFrame);
+  countCloseKeypoints(frame, points, input);
+  input.framesSinceKeyFrame = static_cast<int>(frameSerial - lastKeyFrameFrame);
   if (mapper) {
-    // The original's rule: wanted but local mapping is busy -> abort its BA, insert only if the queue is short.
-    const bool wanted = insert;
     input.mapperIdle = mapper->acceptKeyFrames();
     input.mapperQueue = mapper->queueSize();
-    insert = needNewKeyFrame(input, settings.keyFrame);
-    if (wanted && !input.mapperIdle) {
+  }
+  const bool insert = needNewKeyFrame(input, settings.keyFrame);
+  if (mapper && !input.mapperIdle) {
+    // The original's rule: a keyframe is wanted for a strong reason but local mapping is busy -> abort its BA (the
+    // keyframe itself is inserted only if the queue is short, which `needNewKeyFrame` already decided).
+    KeyFrameDecisionInput wanted = input;
+    wanted.mapperQueue = 0;
+    if (needNewKeyFrame(wanted, settings.keyFrame)) {
       mapper->interruptBa();
     }
   }
@@ -981,5 +1107,7 @@ bool Tracker::acceptFrame(const Frame& frame, const Sophus::SE3d& tcw, std::vect
   lastFramePoints = std::move(points);
   return insert;
 }
+
+// NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
 
 }  // namespace orb

@@ -1,19 +1,28 @@
 #include "map/map.hpp"
 
 #include "features/brief_pattern.hpp"
+#include "map/keyframe.hpp"
+#include "map/map_point.hpp"
 
 #include <gtest/gtest.h>
-#include <opencv2/core.hpp>
+#include <opencv2/core/hal/interface.h>
+#include <opencv2/core/types.hpp>
 #include <sophus/se3.hpp>
 
 #include <Eigen/Core>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
+
+// Test data and assertions: fixture numbers, indices from loops over containers of known size (a wrong one fails the
+// test), and gtest macros that inflate the complexity of every TestBody.
+// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers,cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,readability-function-cognitive-complexity)
 
 namespace {
 
@@ -469,7 +478,7 @@ TEST(Map, OrphanedChildrenAttachGreedilyToTheCandidateTheyShareTheMostPointsWith
   addSharedPoints(map, keyFrames[1], keyFrames[2], kStrong, kStrong);
   addSharedPoints(map, keyFrames[1], keyFrames[3], 2 * kStrong, kStrong);
   addSharedPoints(map, keyFrames[0], keyFrames[3], 3 * kStrong, kBy03);
-  addSharedPoints(map, keyFrames[2], keyFrames[3], 3 * kStrong + kBy03, kBy23);
+  addSharedPoints(map, keyFrames[2], keyFrames[3], (3 * kStrong) + kBy03, kBy23);
   for (const orb::KeyFrameId keyFrame : keyFrames) {
     ASSERT_TRUE(map.updateCovisibility(keyFrame));
   }
@@ -483,6 +492,78 @@ TEST(Map, OrphanedChildrenAttachGreedilyToTheCandidateTheyShareTheMostPointsWith
   expectConsistent(map);
 }
 
+// The erased keyframe has no parent (it shares nothing with the root), so its child has nowhere to go: it stays
+// parentless (no dangling or invalid parent, no crash) until its own covisibility is updated, like a new keyframe.
+TEST(Map, OrphanWithoutAFallbackParentStaysParentlessUntilItsNextCovisibilityUpdate) {
+  constexpr int kKeypoints = 100;
+  constexpr std::uint32_t kShared = 20;
+  orb::Map map;
+  const orb::KeyFrameId root = map.addKeyFrame(handMadeKeyFrame(kKeypoints));
+  const orb::KeyFrameId island = map.addKeyFrame(handMadeKeyFrame(kKeypoints));
+  const orb::KeyFrameId child = map.addKeyFrame(handMadeKeyFrame(kKeypoints));
+  addSharedPoints(map, island, child, 0, kShared);
+  for (const orb::KeyFrameId keyFrame : {root, child, island}) {  // child first: it takes `island` as its parent
+    ASSERT_TRUE(map.updateCovisibility(keyFrame));
+  }
+  ASSERT_EQ(keyFrameOf(map, child).parent, island);
+  ASSERT_FALSE(keyFrameOf(map, island).parent.valid());
+  expectConsistent(map);
+
+  ASSERT_TRUE(map.eraseKeyFrame(island));
+  EXPECT_FALSE(keyFrameOf(map, child).parent.valid());
+  EXPECT_EQ(map.spanningTreeRoot(), root);
+  expectConsistent(map);
+
+  addSharedPoints(map, root, child, kShared, kShared);
+  ASSERT_TRUE(map.updateCovisibility(root));  // mirrors the edge into `child`, which has no parent yet
+  EXPECT_FALSE(keyFrameOf(map, child).parent.valid());
+  expectConsistent(map);
+  ASSERT_TRUE(map.updateCovisibility(child));
+  EXPECT_EQ(keyFrameOf(map, child).parent, root);
+  expectConsistent(map);
+}
+
+TEST(Map, ExtractCopiesTheKeyFramesAndTheirPointsWithOwnIdsAndDropsLinksToTheRest) {
+  orb::Map map;
+  const auto [keyFrame0, keyFrame1, keyFrame2, keyFrame3] = buildCovisibleKeyFrames(map);
+  for (const orb::KeyFrameId keyFrame : {keyFrame0, keyFrame1, keyFrame2, keyFrame3}) {
+    ASSERT_TRUE(map.updateCovisibility(keyFrame));
+  }
+  const std::vector<orb::KeyFrameId> wanted{keyFrame2, keyFrame0, keyFrame2, orb::KeyFrameId{}};  // dup + invalid
+  orb::MapExtract extract = map.extract(wanted);
+
+  ASSERT_EQ(extract.map.keyFrames().size(), 2U);
+  const orb::KeyFrameId copy0 = extract.copyOf(keyFrame0);
+  const orb::KeyFrameId copy2 = extract.copyOf(keyFrame2);
+  ASSERT_TRUE(copy0.valid());
+  ASSERT_TRUE(copy2.valid());
+  EXPECT_FALSE(extract.copyOf(keyFrame1).valid());
+  EXPECT_EQ(extract.original(copy0), keyFrame0);
+  EXPECT_EQ(extract.original(copy2), keyFrame2);
+  EXPECT_FALSE(extract.original(orb::KeyFrameId{.index = 99, .generation = 0}).valid());
+  EXPECT_EQ(keyFrameOf(extract.map, copy0).serial, keyFrameOf(map, keyFrame0).serial);
+
+  // Covisibility keeps only the edge between the two copied keyframes, with its weight.
+  const orb::KeyFrame& original0 = keyFrameOf(map, keyFrame0);
+  const auto toKeyFrame2 = std::ranges::find(original0.covisibility, keyFrame2, &orb::CovisibilityEdge::keyFrame);
+  ASSERT_NE(toKeyFrame2, original0.covisibility.end());
+  ASSERT_EQ(keyFrameOf(extract.map, copy0).covisibility.size(), 1U);
+  EXPECT_EQ(keyFrameOf(extract.map, copy0).covisibility.front().keyFrame, copy2);
+  EXPECT_EQ(keyFrameOf(extract.map, copy0).covisibility.front().weight, toKeyFrame2->weight);
+
+  // Every point of the copied keyframes is there, observed only by the copied ones, and the copy is independent.
+  extract.map.mapPoints().forEach([&](orb::MapPointId pointCopy, const orb::MapPoint& point) {
+    ASSERT_TRUE(map.mapPoint(extract.original(pointCopy)) != nullptr);
+    for (const orb::MapObservation& obs : point.observations) {
+      EXPECT_TRUE(obs.keyFrame == copy0 || obs.keyFrame == copy2);
+    }
+  });
+  const std::size_t pointsBefore = map.mapPoints().size();
+  ASSERT_TRUE(extract.map.eraseKeyFrame(copy2));
+  EXPECT_EQ(map.mapPoints().size(), pointsBefore);
+  expectConsistent(map);
+}
+
 TEST(SharedMap, ReadAndWriteReturnValuesUnderTheLock) {
   orb::SharedMap shared;
   const orb::KeyFrameId keyFrame = shared.write([](orb::Map& map) { return map.addKeyFrame(handMadeKeyFrame(3)); });
@@ -490,3 +571,5 @@ TEST(SharedMap, ReadAndWriteReturnValuesUnderTheLock) {
   EXPECT_EQ(count, 1U);
   EXPECT_TRUE(shared.read([keyFrame](const orb::Map& map) { return map.keyFrame(keyFrame) != nullptr; }));
 }
+
+// NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers,cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,readability-function-cognitive-complexity)

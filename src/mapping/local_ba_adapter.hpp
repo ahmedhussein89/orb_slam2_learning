@@ -38,8 +38,9 @@ struct LocalBaApplyStats final {
 
 /// Apply side (hold the exclusive lock). Writes the optimized poses of the non-fixed keyframes and the points, removes
 /// the outlier observations, and refreshes the derived data of the changed points. IDs that went stale since the read
-/// are skipped. Does nothing if `result.stopped`. Covisibility edges of the keyframes that lost observations are
-/// recomputed, so the weights match the shared-point counts.
+/// are skipped. A stopped result is applied as it is (the original writes the partial result back); a result whose
+/// sizes do not match the input is ignored. Covisibility edges of the keyframes that lost observations are recomputed,
+/// so the weights match the shared-point counts.
 LocalBaApplyStats applyLocalBa(Map& map, const LocalBaInput& input, const optim::LocalBaResult& result);
 
 }  // namespace orb

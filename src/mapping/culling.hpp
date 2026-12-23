@@ -53,6 +53,24 @@ struct KeyFrameCullingParams final {
 [[nodiscard]] std::vector<MapPointId> findCullableMapPoints(const Map& map, KeyFrameId current,
                                                             const MapPointCullingParams& params = {});
 
+/// A recent map point and what the culling rules need to know about it (`collectPointCullingCandidates`).
+struct PointCullingCandidate final {
+  MapPointId point;
+  int age = 0;  ///< Keyframes created after the point, up to and including the current one.
+  int visible = 1;
+  int found = 1;
+  int weightedObservations = 0;
+};
+
+/// Read side of `findCullableMapPoints`: the points that are still young enough to be checked, with their counters.
+/// Empty for a stale `current`. Hold the shared lock; the result is plain data.
+[[nodiscard]] std::vector<PointCullingCandidate> collectPointCullingCandidates(
+    const Map& map, KeyFrameId current, const MapPointCullingParams& params = {});
+
+/// Compute side of `findCullableMapPoints` (pure, no map, no lock): the candidates that fail a rule, in input order.
+[[nodiscard]] std::vector<MapPointId> selectCullableMapPoints(std::span<const PointCullingCandidate> candidates,
+                                                              const MapPointCullingParams& params = {});
+
 /// Apply side (exclusive lock): erases the points (stale IDs are skipped) and recomputes the covisibility of the
 /// keyframes that observed them. Returns the number of points erased.
 /// @param map Map to change.
@@ -69,13 +87,20 @@ int cullMapPoints(Map& map, std::span<const MapPointId> points);
 [[nodiscard]] bool isKeyFrameRedundant(const Map& map, KeyFrameId keyFrame, const KeyFrameCullingParams& params = {});
 
 /// Read side of the keyframe culling: the covisibility neighbors of `current` (not `current` itself) that
-/// `isKeyFrameRedundant` accepts, in covisibility order (strongest first). Culling one keyframe can make another one
-/// necessary, so `cullKeyFrames` tests again before each erase. Empty for a stale `current`.
+/// `isKeyFrameRedundant` accepts, in covisibility order (strongest first). Neighbors created after `current` (higher
+/// serial: they wait in the local mapping queue) are never candidates, so a queued keyframe cannot disappear before it
+/// is processed. Culling one keyframe can make another one necessary, so `cullKeyFrames` tests again before each erase.
+/// Empty for a stale `current`.
 /// @param map Map to read (shared lock).
 /// @param current The keyframe being processed by local mapping.
 /// @param params Culling rules.
 [[nodiscard]] std::vector<KeyFrameId> findRedundantKeyFrames(const Map& map, KeyFrameId current,
                                                              const KeyFrameCullingParams& params = {});
+
+/// The keyframes `findRedundantKeyFrames` looks at, for `Map::extract` (compute without a lock): `current`, its
+/// covisibility neighbors, every keyframe that observes a point of those neighbors, and the oldest keyframe of the map
+/// (which is never redundant). Empty for a stale `current`. Hold the shared lock.
+[[nodiscard]] std::vector<KeyFrameId> keyFrameCullingNeighborhood(const Map& map, KeyFrameId current);
 
 /// Apply side (exclusive lock): erases each candidate that is still redundant at the time (`Map::eraseKeyFrame`: the
 /// covisibility is updated, points left without observers go). Stale IDs are skipped. Returns the number of keyframes

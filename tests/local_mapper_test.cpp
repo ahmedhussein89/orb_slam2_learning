@@ -13,10 +13,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <mutex>
+#include <numeric>
 #include <stop_token>
 #include <thread>
-#include <utility>
 #include <vector>
 
 namespace orb {
@@ -25,13 +26,18 @@ namespace {
 using test::settle;
 using test::waitUntil;
 
+constexpr std::uint32_t kSecondProducerBase = 1000;
+constexpr std::uint32_t kFirstHeld = 10;
+constexpr std::uint32_t kSecondHeld = 11;
+constexpr std::uint32_t kStaleIndex = 7;
+constexpr std::uint32_t kQueuedBehind = 3;
+
 KeyFrameId idOf(std::uint32_t index) { return {.index = index, .generation = 0}; }
 
 /// A fake step: records the keyframes in the order they ran, and for each whether its BA token was already stopped when
 /// the step began. While `hold` is set it blocks until released, or (with `obeyToken`) until its token fires, as local
 /// BA does.
-class FakeStep final {
- public:
+struct FakeStep final {
   LocalMappingStats operator()(SharedMap& /*map*/, KeyFrameId keyFrame, const LocalMappingParams& /*params*/,
                                const std::stop_token& token) {
     {
@@ -65,7 +71,6 @@ class FakeStep final {
   std::atomic<int> started{0};
   std::atomic<int> abortedWhileHeld{0};
 
- private:
   mutable std::mutex mutex;
   std::vector<std::uint32_t> order;
   std::vector<bool> stoppedAtStart;
@@ -73,9 +78,15 @@ class FakeStep final {
 
 /// The mapper calls the fake through a copy of the function object, so share one fake through a reference wrapper.
 LocalMappingStep stepOf(FakeStep& fake) {
-  return [&fake](SharedMap& map, KeyFrameId id, const LocalMappingParams& params, std::stop_token token) {
-    return fake(map, id, params, std::move(token));
+  return [&fake](SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams& params, const std::stop_token& token) {
+    return fake(map, keyFrame, params, token);
   };
+}
+
+std::vector<std::uint32_t> sequence(std::uint32_t first, std::uint32_t count) {
+  std::vector<std::uint32_t> values(count);
+  std::ranges::iota(values, first);
+  return values;
 }
 
 TEST(LocalMapper, ProcessesKeyFramesInInsertionOrder) {
@@ -94,7 +105,7 @@ TEST(LocalMapper, ProcessesKeyFramesInInsertionOrder) {
   const std::vector<std::uint32_t> order = fake.ran();
   ASSERT_EQ(order.size(), kCount);
   for (std::uint32_t i = 0; i < kCount; ++i) {
-    EXPECT_EQ(order[i], i);
+    EXPECT_EQ(order.at(i), i);
   }
 }
 
@@ -110,22 +121,20 @@ TEST(LocalMapper, InsertionFromAnotherThreadKeepsEachProducersOrder) {
       }
     };
     std::jthread first(produce, 0U);
-    std::jthread second(produce, 1000U);
+    std::jthread second(produce, kSecondProducerBase);
     first.join();
     second.join();
     ASSERT_TRUE(mapper.waitIdle());
   }
   const std::vector<std::uint32_t> order = fake.ran();
   ASSERT_EQ(order.size(), 2 * kPerProducer);
-  std::uint32_t nextA = 0;
-  std::uint32_t nextB = 1000;
-  for (const std::uint32_t id : order) {
-    if (id < 1000) {
-      EXPECT_EQ(id, nextA++);
-    } else {
-      EXPECT_EQ(id, nextB++);
-    }
+  std::vector<std::uint32_t> fromFirst;
+  std::vector<std::uint32_t> fromSecond;
+  for (const std::uint32_t index : order) {
+    (index < kSecondProducerBase ? fromFirst : fromSecond).push_back(index);
   }
+  EXPECT_EQ(fromFirst, sequence(0, kPerProducer));
+  EXPECT_EQ(fromSecond, sequence(kSecondProducerBase, kPerProducer));
 }
 
 TEST(LocalMapper, AcceptFlagIsFalseFromTheInsertUntilTheQueueIsDrained) {
@@ -174,17 +183,17 @@ TEST(LocalMapper, NewKeyFrameAbortsTheRunningBa) {
   fake.obeyToken = true;
   LocalMapper mapper(map, {}, stepOf(fake));
 
-  mapper.insertKeyFrame(idOf(10));
+  mapper.insertKeyFrame(idOf(kFirstHeld));
   ASSERT_TRUE(waitUntil([&] { return fake.started.load() == 1; }));
   settle();
   EXPECT_EQ(fake.abortedWhileHeld.load(), 0) << "an idle queue must not abort the BA";
 
-  mapper.insertKeyFrame(idOf(11));  // fires the token of keyframe 10
+  mapper.insertKeyFrame(idOf(kSecondHeld));  // fires the token of keyframe 10
   ASSERT_TRUE(waitUntil([&] { return fake.abortedWhileHeld.load() >= 1; }));
   EXPECT_FALSE(fake.startedStopped().front());  // 10 started from an empty queue
   fake.hold = false;
   ASSERT_TRUE(mapper.waitIdle());
-  EXPECT_EQ(fake.ran(), (std::vector<std::uint32_t>{10, 11}));
+  EXPECT_EQ(fake.ran(), (std::vector<std::uint32_t>{kFirstHeld, kSecondHeld}));
 }
 
 TEST(LocalMapper, KeyFrameTakenWhileAnotherWaitsBehindItStartsWithAStoppedBaToken) {
@@ -200,9 +209,9 @@ TEST(LocalMapper, KeyFrameTakenWhileAnotherWaitsBehindItStartsWithAStoppedBaToke
   ASSERT_TRUE(mapper.waitIdle());
   const std::vector<bool> stoppedAtStart = fake.startedStopped();
   ASSERT_EQ(stoppedAtStart.size(), 3U);
-  EXPECT_FALSE(stoppedAtStart[0]);
-  EXPECT_TRUE(stoppedAtStart[1]);   // 3 waited behind 2
-  EXPECT_FALSE(stoppedAtStart[2]);  // 3 was alone
+  EXPECT_FALSE(stoppedAtStart.at(0));
+  EXPECT_TRUE(stoppedAtStart.at(1));   // 3 waited behind 2
+  EXPECT_FALSE(stoppedAtStart.at(2));  // 3 was alone
 }
 
 TEST(LocalMapper, InterruptBaFiresTheRunningTokenOnly) {
@@ -235,6 +244,26 @@ TEST(LocalMapper, DestructorCancelsARunningStep) {
   EXPECT_GE(fake.abortedWhileHeld.load(), 1);
 }
 
+// Shutdown drops the queue: only the keyframe that is already running finishes.
+TEST(LocalMapper, DestructorDropsTheKeyFramesQueuedBehindTheRunningStep) {
+  SharedMap map;
+  FakeStep fake;
+  fake.hold = true;  // the running step ignores its token, so the destructor has to wait for it
+  auto mapper = std::make_unique<LocalMapper>(map, LocalMappingParams{}, stepOf(fake));
+  mapper->insertKeyFrame(idOf(1));
+  ASSERT_TRUE(waitUntil([&] { return fake.started.load() == 1; }));
+  for (std::uint32_t i = 2; i <= kQueuedBehind + 1; ++i) {
+    mapper->insertKeyFrame(idOf(i));
+  }
+  ASSERT_EQ(mapper->queueSize(), kQueuedBehind);
+
+  std::jthread destroyer([&mapper] { mapper.reset(); });
+  settle();  // the destructor has requested the stop and waits for the held step
+  fake.hold = false;
+  destroyer.join();
+  EXPECT_EQ(fake.ran(), (std::vector<std::uint32_t>{1}));
+}
+
 TEST(LocalMapper, DestructorOfAnIdleMapperReturnsAndNothingRuns) {
   SharedMap map;
   FakeStep fake;
@@ -252,9 +281,13 @@ TEST(LocalMapper, WaitIdleReturnsFalseWhenItsOwnTokenFiresFirst) {
   LocalMapper mapper(map, {}, stepOf(fake));
   mapper.insertKeyFrame(idOf(1));
   ASSERT_TRUE(waitUntil([&] { return fake.started.load() == 1; }));
-  std::stop_source stop;
-  stop.request_stop();
-  EXPECT_FALSE(mapper.waitIdle(stop.get_token()));
+  const std::stop_token fired = [] {
+    // NOLINTNEXTLINE(misc-const-correctness): request_stop() is non-const in the standard (libstdc++ adds const).
+    std::stop_source source;
+    source.request_stop();
+    return source.get_token();
+  }();
+  EXPECT_FALSE(mapper.waitIdle(fired));
   // The fake saw no abort (stop is the waiter's, not the step's): release it.
   fake.hold = false;
   EXPECT_TRUE(mapper.waitIdle());
@@ -264,7 +297,7 @@ TEST(LocalMapper, DefaultStepIgnoresAStaleKeyFrameAndTheMapStaysUsable) {
   SharedMap map;
   {
     LocalMapper mapper(map);  // real `processKeyFrame`
-    mapper.insertKeyFrame(idOf(7));
+    mapper.insertKeyFrame(idOf(kStaleIndex));
     ASSERT_TRUE(mapper.waitIdle());
     EXPECT_EQ(mapper.processed(), 1U);
   }

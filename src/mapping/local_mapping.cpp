@@ -35,10 +35,95 @@ int processNewKeyFrame(Map& map, KeyFrameId keyFrame) {
 
 void checkInvariants([[maybe_unused]] const Map& map) { assert(map.invariantViolations().empty()); }
 
+/// Stage 3: new points by triangulation with the covisible neighbors. Returns the number of created points.
+int triangulateStage(SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams& params) {
+  const MapExtract detached = map.read([&](const Map& view) {
+    std::vector<KeyFrameId> needed = view.bestCovisibleKeyFrames(keyFrame, params.triangulation.numNeighbors);
+    needed.push_back(keyFrame);
+    return view.extract(needed);
+  });
+  std::vector<NewPointCandidate> candidates =
+      triangulateNewPoints(detached.map, detached.copyOf(keyFrame), params.triangulation);
+  for (NewPointCandidate& candidate : candidates) {
+    candidate.keyFrameA = detached.original(candidate.keyFrameA);
+    candidate.keyFrameB = detached.original(candidate.keyFrameB);
+  }
+  if (candidates.empty()) {
+    return 0;
+  }
+  return map.write([&](Map& live) {
+    const TriangulationStats applied = applyNewPoints(live, keyFrame, candidates);
+    checkInvariants(live);
+    return applied.pointsCreated;
+  });
+}
+
+/// Stage 4: fusion of duplicate points with the neighbors (SearchInNeighbors).
+FusionStats fuseStage(SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams& params) {
+  const MapExtract detached =
+      map.read([&](const Map& view) { return view.extract(fusionNeighborhood(view, keyFrame, params.fusion)); });
+  FusionPlan plan = searchInNeighbors(detached.map, detached.copyOf(keyFrame), params.fusion);
+  for (FusionMerge& merge : plan.merges) {
+    merge.first = detached.original(merge.first);
+    merge.second = detached.original(merge.second);
+  }
+  for (FusionLink& link : plan.links) {
+    link.point = detached.original(link.point);
+    link.keyFrame = detached.original(link.keyFrame);
+  }
+  if (plan.merges.empty() && plan.links.empty()) {
+    return {};
+  }
+  return map.write([&](Map& live) {
+    const FusionStats done = applyFusion(live, keyFrame, plan);
+    checkInvariants(live);
+    return done;
+  });
+}
+
+/// Stage 5: local bundle adjustment. A stopped solve is applied too (partial result, as in the original).
+void localBaStage(SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams& params,
+                  const std::stop_token& stopToken, LocalMappingStats& stats) {
+  const auto input = map.read([&](const Map& view) { return buildLocalBaInput(view, keyFrame); });
+  if (!input) {
+    return;
+  }
+  const optim::LocalBaResult result = optim::localBundleAdjustment(input->problem, input->camera, params.ba, stopToken);
+  const LocalBaApplyStats applied = map.write([&](Map& live) {
+    const LocalBaApplyStats done = applyLocalBa(live, *input, result);
+    checkInvariants(live);
+    return done;
+  });
+  stats.baRan = true;
+  stats.baStopped = result.stopped;
+  stats.baPosesUpdated = applied.posesUpdated;
+  stats.baPointsUpdated = applied.pointsUpdated;
+  stats.baObservationsErased = applied.observationsErased;
+}
+
+/// Stage 6: keyframe culling. Returns the number of culled keyframes.
+int cullKeyFramesStage(SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams& params) {
+  const MapExtract detached =
+      map.read([&](const Map& view) { return view.extract(keyFrameCullingNeighborhood(view, keyFrame)); });
+  std::vector<KeyFrameId> redundant =
+      findRedundantKeyFrames(detached.map, detached.copyOf(keyFrame), params.keyFrameCulling);
+  for (KeyFrameId& handle : redundant) {
+    handle = detached.original(handle);
+  }
+  if (redundant.empty()) {
+    return 0;
+  }
+  return map.write([&](Map& live) {
+    const int culled = cullKeyFrames(live, redundant, params.keyFrameCulling);
+    checkInvariants(live);
+    return culled;
+  });
+}
+
 }  // namespace
 
 LocalMappingStats processKeyFrame(SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams& params,
-                                  std::stop_token stopToken) {
+                                  const std::stop_token& stopToken) {
   LocalMappingStats stats;
   if (!map.read([&](const Map& view) { return view.keyFrame(keyFrame) != nullptr; })) {
     return stats;
@@ -55,8 +140,9 @@ LocalMappingStats processKeyFrame(SharedMap& map, KeyFrameId keyFrame, const Loc
 
   // 2. Recent map point culling.
   if (params.cullPoints) {
-    const std::vector<MapPointId> doomed =
-        map.read([&](const Map& view) { return findCullableMapPoints(view, keyFrame, params.pointCulling); });
+    const std::vector<PointCullingCandidate> young =
+        map.read([&](const Map& view) { return collectPointCullingCandidates(view, keyFrame, params.pointCulling); });
+    const std::vector<MapPointId> doomed = selectCullableMapPoints(young, params.pointCulling);
     if (!doomed.empty()) {
       stats.pointsCulled = map.write([&](Map& live) {
         const int culled = cullMapPoints(live, doomed);
@@ -68,62 +154,25 @@ LocalMappingStats processKeyFrame(SharedMap& map, KeyFrameId keyFrame, const Loc
 
   // 3. New points by triangulation with the covisible neighbors.
   if (params.triangulate) {
-    const std::vector<NewPointCandidate> candidates =
-        map.read([&](const Map& view) { return triangulateNewPoints(view, keyFrame, params.triangulation); });
-    if (!candidates.empty()) {
-      stats.pointsTriangulated = map.write([&](Map& live) {
-        const TriangulationStats applied = applyNewPoints(live, keyFrame, candidates);
-        checkInvariants(live);
-        return applied.pointsCreated;
-      });
-    }
+    stats.pointsTriangulated = triangulateStage(map, keyFrame, params);
   }
 
-  // 4. Fusion of duplicate points with the neighbors (SearchInNeighbors).
-  if (params.fuse) {
-    const FusionPlan plan = map.read([&](const Map& view) { return searchInNeighbors(view, keyFrame, params.fusion); });
-    if (!plan.merges.empty() || !plan.links.empty()) {
-      const FusionStats applied = map.write([&](Map& live) {
-        const FusionStats done = applyFusion(live, keyFrame, plan);
-        checkInvariants(live);
-        return done;
-      });
-      stats.pointsMerged = applied.pointsMerged;
-      stats.observationsFused = applied.observationsAdded;
-    }
+  // 4. Fusion of duplicate points with the neighbors (SearchInNeighbors). Skipped while keyframes wait (the token also
+  // fires for a backlog), as in the original.
+  if (params.fuse && !stopToken.stop_requested()) {
+    const FusionStats applied = fuseStage(map, keyFrame, params);
+    stats.pointsMerged = applied.pointsMerged;
+    stats.observationsFused = applied.observationsAdded;
   }
 
   // 5. Local bundle adjustment: the only long stage, so the only one that can be cancelled.
   if (params.localBa && !stopToken.stop_requested()) {
-    const auto input = map.read([&](const Map& view) { return buildLocalBaInput(view, keyFrame); });
-    if (input) {
-      const optim::LocalBaResult result =
-          optim::localBundleAdjustment(input->problem, input->camera, params.ba, stopToken);
-      if (!result.stopped) {
-        const LocalBaApplyStats applied = map.write([&](Map& live) {
-          const LocalBaApplyStats done = applyLocalBa(live, *input, result);
-          checkInvariants(live);
-          return done;
-        });
-        stats.baRan = true;
-        stats.baPosesUpdated = applied.posesUpdated;
-        stats.baPointsUpdated = applied.pointsUpdated;
-        stats.baObservationsErased = applied.observationsErased;
-      }
-    }
+    localBaStage(map, keyFrame, params, stopToken, stats);
   }
 
-  // 6. Keyframe culling.
-  if (params.cullKeyFrames) {
-    const std::vector<KeyFrameId> redundant =
-        map.read([&](const Map& view) { return findRedundantKeyFrames(view, keyFrame, params.keyFrameCulling); });
-    if (!redundant.empty()) {
-      stats.keyFramesCulled = map.write([&](Map& live) {
-        const int culled = cullKeyFrames(live, redundant, params.keyFrameCulling);
-        checkInvariants(live);
-        return culled;
-      });
-    }
+  // 6. Keyframe culling (skipped while keyframes wait, like BA).
+  if (params.cullKeyFrames && !stopToken.stop_requested()) {
+    stats.keyFramesCulled = cullKeyFramesStage(map, keyFrame, params);
   }
   return stats;
 }

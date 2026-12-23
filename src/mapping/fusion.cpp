@@ -206,6 +206,15 @@ void fuseIntoKeyFrame(const Map& map, KeyFrameId target, const std::vector<MapPo
   fuseInto(map, target, candidates, params, plan);
 }
 
+std::vector<KeyFrameId> fusionNeighborhood(const Map& map, KeyFrameId current, const FusionParams& params) {
+  if (map.keyFrame(current) == nullptr) {
+    return {};
+  }
+  std::vector<KeyFrameId> out = collectTargets(map, current, params);
+  out.push_back(current);
+  return out;
+}
+
 FusionPlan searchInNeighbors(const Map& map, KeyFrameId current, const FusionParams& params) {
   FusionPlan plan;
   const KeyFrame* currentKeyFrame = map.keyFrame(current);

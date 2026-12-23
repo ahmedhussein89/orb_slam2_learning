@@ -14,6 +14,7 @@
 #include <Eigen/Core>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <stop_token>
 #include <vector>
 
@@ -62,6 +63,9 @@ struct LocalBaParams final {
   /// Huber loss in round 1 (default). Off: plain least squares on all observations (the original's global BA after a
   /// loop, `bRobust = false`).
   bool robustFirstRound = true;
+  /// Called with the iteration number after every Ceres iteration, before the stop token is polled (progress hook;
+  /// tests use it to stop the solve at a known iteration). Empty = none.
+  std::function<void(int)> onIteration;
 };
 
 struct LocalBaResult final {
@@ -69,8 +73,10 @@ struct LocalBaResult final {
   std::vector<Eigen::Vector3d> points;  ///< Refined points, same order as the problem.
   std::vector<std::uint32_t> outliers;  ///< Indices of observations to remove (ascending), see below.
   int numInliers = 0;                   ///< Observations that are not outliers.
-  /// True if the stop token fired. Then `poses` and `points` hold the last iterate Ceres reached (or the input if the
-  /// token was already set at the start) and `outliers` is empty: callers should normally discard the result.
+  /// True if the stop token fired. Then the rest of the solve was skipped (including round 2), `poses` and `points`
+  /// hold the last iterate Ceres reached and `outliers` are classified from it, as in the original, which writes the
+  /// partial result back: local mapping applies it. If the token was already set at the start the result is the
+  /// input with no outliers. Global BA still discards a stopped result.
   bool stopped = false;
 };
 
@@ -82,7 +88,8 @@ struct LocalBaResult final {
 /// classified once more with the refined state: those over the gate or with non-positive depth are `outliers`.
 /// Observations with an out-of-range index are always outliers. Keyframes or points without any usable observation
 /// keep their input value. Nothing is optimized if every keyframe that has observations is fixed.
-/// `stopToken` is polled once per Ceres iteration; when it fires the solver aborts.
+/// `stopToken` is polled once per Ceres iteration; when it fires the solver stops with the iterate it has (see
+/// `LocalBaResult::stopped`).
 LocalBaResult localBundleAdjustment(const LocalBaProblem& problem, const PinholeStereo& cam,
                                     const LocalBaParams& params = {}, std::stop_token stopToken = {});
 

@@ -58,8 +58,9 @@ void LocalMapper::run(const std::stop_token& stopToken) {
     std::stop_source baStop;
     {
       std::unique_lock lock(mutex);
-      if (!wake.wait(lock, stopToken, [this] { return !queue.empty(); })) {
-        return;  // stop requested while idle
+      // The wait also returns true when the queue is not empty and a stop was requested: shutdown drops the queue.
+      if (!wake.wait(lock, stopToken, [this] { return !queue.empty(); }) || stopToken.stop_requested()) {
+        return;
       }
       keyFrame = queue.front();
       queue.pop_front();

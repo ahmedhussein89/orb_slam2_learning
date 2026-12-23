@@ -48,7 +48,8 @@ struct LocalMappingStats final {
   int pointsTriangulated = 0;    ///< New points created (stage 3).
   int pointsMerged = 0;          ///< Duplicate points removed by fusion (stage 4).
   int observationsFused = 0;     ///< Observations added by fusion (stage 4).
-  bool baRan = false;            ///< Local BA was solved and applied (stage 5).
+  bool baRan = false;            ///< Local BA was solved and applied (stage 5), also a stopped one.
+  bool baStopped = false;        ///< The stop token fired during the solve: the partial result was applied.
   int baPosesUpdated = 0;        ///< Keyframe poses written back by BA.
   int baPointsUpdated = 0;       ///< Point positions written back by BA.
   int baObservationsErased = 0;  ///< Outlier observations removed by BA.
@@ -56,14 +57,20 @@ struct LocalMappingStats final {
 };
 
 /// Runs local mapping for the new keyframe `keyFrame`, in this order: (1) process the keyframe, (2) cull recent points,
-/// (3) triangulate new points, (4) fuse duplicates with the neighbors, (5) local BA (skipped if `stopToken` was
-/// stopped before it, and abandoned without applying anything if it fires during the solve), (6) cull keyframes.
-/// Disabled stages are skipped. The map invariants hold after every stage. Not reentrant on the same map.
+/// (3) triangulate new points, (4) fuse duplicates with the neighbors, (5) local BA, (6) cull keyframes. Disabled
+/// stages are skipped. The map invariants hold after every stage. Not reentrant on the same map.
+///
+/// `stopToken` is also the backlog signal (the original's `CheckNewKeyFrames`): once it fires, stages 4, 5 and 6 are
+/// skipped (BA and keyframe culling also if it fired before them), and a BA that is running stops at its next
+/// iteration; the partial result is applied, like the original does. Stage 6 never culls a keyframe newer than
+/// `keyFrame`.
+/// Stages 3, 4 and 6 compute on a detached copy of the keyframes they visit (`Map::extract`), so the shared lock is
+/// held only for the copy and the apply.
 /// @param map Map shared with tracking; every read / write takes its mutex, the computations run with no lock held.
 /// @param keyFrame The keyframe tracking just inserted. A stale ID does nothing.
 /// @param params Stage switches and settings.
-/// @param stopToken Cancels the (long) bundle adjustment.
+/// @param stopToken Stops the (long) bundle adjustment; a stop also means keyframes are waiting.
 LocalMappingStats processKeyFrame(SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams& params = {},
-                                  std::stop_token stopToken = {});
+                                  const std::stop_token& stopToken = {});
 
 }  // namespace orb

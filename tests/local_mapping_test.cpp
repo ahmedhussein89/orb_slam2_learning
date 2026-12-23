@@ -23,6 +23,9 @@
 #include <utility>
 #include <vector>
 
+// gtest macros expand to branches that inflate the complexity of every TestBody.
+// NOLINTBEGIN(readability-function-cognitive-complexity)
+
 namespace orb {
 namespace {
 
@@ -95,6 +98,7 @@ World makeWorld(std::size_t numKeyFrames, std::uint32_t numSeeds, std::uint32_t 
 
   const std::uint32_t numKeypoints = numSeeds + numNew;
   std::vector<KeyFrame> frames;
+  frames.reserve(numKeyFrames);
   for (std::size_t k = 0; k < numKeyFrames; ++k) {
     frames.push_back(emptyKeyFrame(cameraAt(kSpacing * static_cast<double>(k)), numKeypoints));
   }
@@ -133,7 +137,7 @@ struct SharedWorld final {
   std::vector<Eigen::Vector3d> truePoints;
 };
 
-void load(SharedWorld& shared, World&& world) {
+void load(SharedWorld& shared, World world) {
   shared.keyFrames = world.keyFrames;
   shared.truePoints = world.truePoints;
   shared.map.write([&](Map& live) { live = std::move(world.map); });
@@ -205,7 +209,7 @@ TEST(LocalMapping, FullStepAddsPointsAndKeepsTheMapConsistent) {
 TEST(LocalMapping, StoppedTokenSkipsBundleAdjustmentOnly) {
   // Same map twice, one pose of a middle keyframe is wrong. Without a stop request local BA pulls it back; with one
   // the stage is skipped and the pose stays, while the other stages still run.
-  const auto run = [](std::stop_token token) {
+  const auto run = [](const std::stop_token& token) {
     SharedWorld world;
     load(world, makeWorld(kNumKeyFrames, kNumSeeds, kNumNew));
     const KeyFrameId middle = world.keyFrames.at(1);
@@ -220,7 +224,7 @@ TEST(LocalMapping, StoppedTokenSkipsBundleAdjustmentOnly) {
   EXPECT_TRUE(freeStats.baRan);
   EXPECT_GT((freeAfter.translation() - freeBefore.translation()).norm(), 1e-6);
 
-  std::stop_source source;
+  std::stop_source const source;
   source.request_stop();
   const auto [stoppedStats, stoppedBefore, stoppedAfter] = run(source.get_token());
   EXPECT_FALSE(stoppedStats.baRan);
@@ -307,5 +311,61 @@ TEST(LocalMapping, KeyFrameCullingStageDropsRedundantKeyFramesAndKeepsTheOrigin)
   });
 }
 
+// A BA that stops mid-solve still writes back what it reached (the original does too).
+TEST(LocalMapping, BaStoppedMidSolveAppliesThePartialResult) {
+  SharedWorld world;
+  load(world, makeWorld(kNumKeyFrames, kNumSeeds, kNumNew));
+  const KeyFrameId middle = world.keyFrames.at(1);
+  world.map.write([&](Map& live) { live.setKeyFramePose(middle, cameraAt(kSpacing + kPoseShift)); });
+  const double errorBefore = (poseOf(world.map, middle).translation() - cameraAt(kSpacing).translation()).norm();
+
+  std::stop_source source;
+  LocalMappingParams params = only(&LocalMappingParams::localBa);
+  params.ba.onIteration = [&source](int iteration) {
+    if (iteration >= 1) {
+      source.request_stop();
+    }
+  };
+  const LocalMappingStats stats = processKeyFrame(world.map, world.keyFrames.back(), params, source.get_token());
+  EXPECT_TRUE(stats.baRan);
+  EXPECT_TRUE(stats.baStopped);
+  EXPECT_GT(stats.baPosesUpdated, 0);
+  const double errorAfter = (poseOf(world.map, middle).translation() - cameraAt(kSpacing).translation()).norm();
+  EXPECT_LT(errorAfter, errorBefore);  // progress kept, not discarded
+  EXPECT_EQ(firstViolation(world.map), "");
+}
+
+// A stopped token (a keyframe waits behind this one) skips fusion and keyframe culling, as the original does.
+TEST(LocalMapping, BacklogSkipsFusionAndKeyFrameCulling) {
+  SharedWorld fusing;
+  load(fusing, makeWorld(kNumKeyFrames, kNumSeeds, kNumNew));
+  std::stop_source const source;
+  source.request_stop();
+  const LocalMappingStats stats = processKeyFrame(fusing.map, fusing.keyFrames.back(), {}, source.get_token());
+  EXPECT_EQ(stats.pointsTriangulated, static_cast<int>(kNumNew));  // triangulation always runs
+  EXPECT_EQ(stats.pointsMerged + stats.observationsFused, 0);
+  EXPECT_FALSE(stats.baRan);
+
+  SharedWorld culling;
+  load(culling, makeWorld(kCullingKeyFrames, kCullingSeeds, 0));
+  const LocalMappingStats cullStats = processKeyFrame(culling.map, culling.keyFrames.back(),
+                                                      only(&LocalMappingParams::cullKeyFrames), source.get_token());
+  EXPECT_EQ(cullStats.keyFramesCulled, 0);
+  EXPECT_EQ(culling.map.read([](const Map& view) { return view.keyFrames().size(); }), kCullingKeyFrames);
+}
+
+// Keyframes created after the processed one (they wait in the queue) are never culled before their turn.
+TEST(LocalMapping, KeyFrameCullingLeavesNewerKeyFramesAlone) {
+  SharedWorld world;
+  load(world, makeWorld(kCullingKeyFrames, kCullingSeeds, 0));
+  const LocalMappingStats stats =
+      processKeyFrame(world.map, world.keyFrames.at(1), only(&LocalMappingParams::cullKeyFrames));
+  EXPECT_EQ(stats.keyFramesCulled, 0);  // 0 is the origin, 2..4 are newer
+  EXPECT_EQ(world.map.read([](const Map& view) { return view.keyFrames().size(); }), kCullingKeyFrames);
+  EXPECT_EQ(firstViolation(world.map), "");
+}
+
 }  // namespace
 }  // namespace orb
+
+// NOLINTEND(readability-function-cognitive-complexity)
