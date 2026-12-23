@@ -137,13 +137,13 @@ void fuseInto(const Map& map, KeyFrameId targetId, const std::vector<MapPointId>
       .pointsW = positions, .descriptors = descriptors, .levels = levels, .angles = {}, .normals = normals};
 
   for (const ProjectionMatch& match : searchByProjection(searchCandidates, searched, matchParams)) {
-    if (!reprojectsWell(*target, positions.at(match.candidate), match.keypoint, params)) {
+    if (params.checkReprojection && !reprojectsWell(*target, positions.at(match.candidate), match.keypoint, params)) {
       continue;
     }
     const MapPointId point = ids.at(match.candidate);
     const MapPointId existing = target->points.at(match.keypoint);
     if (existing.valid()) {
-      plan.merges.push_back({.first = point, .second = existing});
+      plan.merges.push_back({.first = point, .second = existing, .keepFirst = params.keepCandidate});
     } else {
       plan.links.push_back({.point = point, .keyFrame = targetId, .keypoint = match.keypoint});
     }
@@ -175,9 +175,9 @@ void applyMerge(Map& map, const FusionMerge& merge, ApplyState& state) {
   if (firstId == secondId || first == nullptr || second == nullptr) {
     return;
   }
-  const bool keepFirst = first->observations.size() != second->observations.size()
-                             ? first->observations.size() > second->observations.size()
-                             : first->serial < second->serial;
+  const bool keepFirst = merge.keepFirst || (first->observations.size() != second->observations.size()
+                                                 ? first->observations.size() > second->observations.size()
+                                                 : first->serial < second->serial);
   const MapPointId keep = keepFirst ? firstId : secondId;
   const MapPointId drop = keepFirst ? secondId : firstId;
   const int dropVisible = keepFirst ? second->visible : first->visible;
@@ -200,6 +200,11 @@ void applyMerge(Map& map, const FusionMerge& merge, ApplyState& state) {
 }
 
 }  // namespace
+
+void fuseIntoKeyFrame(const Map& map, KeyFrameId target, const std::vector<MapPointId>& candidates,
+                      const FusionParams& params, FusionPlan& plan) {
+  fuseInto(map, target, candidates, params, plan);
+}
 
 FusionPlan searchInNeighbors(const Map& map, KeyFrameId current, const FusionParams& params) {
   FusionPlan plan;

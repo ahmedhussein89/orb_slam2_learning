@@ -29,6 +29,12 @@ struct FusionParams final {
   float minViewCos = kDefaultFusionMinViewCos;   ///< A point seen from a larger angle than acos(this) is skipped.
   double chi2Mono = kDefaultFusionChi2Mono;      ///< Reprojection test of a mono keypoint.
   double chi2Stereo = kDefaultFusionChi2Stereo;  ///< Reprojection test of a stereo keypoint.
+  /// Apply the reprojection chi-square test to a match. Off for the loop closing fusion (the original's Sim3 `Fuse`
+  /// accepts the best descriptor inside the radius).
+  bool checkReprojection = true;
+  /// A merge produced by `fuseIntoKeyFrame` keeps the candidate point (`FusionMerge::first`) instead of the one with
+  /// more observations. Loop closing: the loop point always survives.
+  bool keepCandidate = false;
   /// Image area in level-0 pixels. Keyframes do not store the image size: if empty (default), [0, 2 cx] x [0, 2 cy] of
   /// the keyframe's camera is used.
   ImageBounds imageBounds;
@@ -38,6 +44,7 @@ struct FusionParams final {
 struct FusionMerge final {
   MapPointId first;
   MapPointId second;
+  bool keepFirst = false;  ///< `first` survives whatever the observation counts are.
 };
 
 /// "This point is also seen by this keypoint" (the keypoint observed no point so far).
@@ -68,6 +75,13 @@ struct FusionStats final {
 /// @param map Map to read (hold the shared lock).
 /// @param current The keyframe whose neighborhood is fused (the newest keyframe).
 [[nodiscard]] FusionPlan searchInNeighbors(const Map& map, KeyFrameId current, const FusionParams& params = {});
+
+/// Read side, one target: projects `candidates` (map points, any keyframes) into `target` with the target's own pose
+/// and appends the merges and links to `plan`, with the same rules and settings as `searchInNeighbors` (`radius` is the
+/// search radius: loop closing uses 4). Candidates the target already observes are skipped. Used by loop closing to
+/// fuse the points of the loop keyframe's neighborhood into the corrected keyframes.
+void fuseIntoKeyFrame(const Map& map, KeyFrameId target, const std::vector<MapPointId>& candidates,
+                      const FusionParams& params, FusionPlan& plan);
 
 /// Apply side (hold the exclusive lock). Merges move the observations of the dropped point to the kept one (an
 /// observation of a keyframe that already sees the kept point is dropped) and erase it; links add observations. Stale

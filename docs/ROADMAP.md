@@ -487,19 +487,21 @@ BoW = represent an image as a histogram of "visual words", for fast image simila
 
 **Tasks**
 
-- [ ] **[YOU]** Load `ORBvoc.txt` (tree with branching k = 10, depth L = 6).
-- [ ] **[YOU]** Transform descriptors → `BowVector`.
-- [ ] **[YOU]** `FeatureVector` direct index (node 4 levels up from the leaves).
-- [ ] **[YOU]** L1 score between two BoW vectors.
-- [ ] **[YOU]** `SearchByBoW` in the matcher.
-- [ ] **[AGENT]** `ORBvoc.txt` → binary converter (faster loading).
-- [ ] **[AGENT]** Google Benchmark for BoW transform.
-- [ ] **[AGENT]** gtest: self-score, loader round-trip (text vs binary).
+- [x] **[YOU]** Load `ORBvoc.txt` (tree with branching k = 10, depth L = 6). (`bow/vocabulary.*`, `Vocabulary::loadText`; agent-written draft on the user's request, not yet reviewed by the user.)
+- [x] **[YOU]** Transform descriptors → `BowVector`. (`Vocabulary::transform`, L1-normalized TF-IDF; types in `core/bow_types.hpp`; same status.)
+- [x] **[YOU]** `FeatureVector` direct index (node 4 levels up from the leaves). (`transform(descriptors, levelsUp = 4)`; `KeyFrame::bow` / `bowFeatures` hold them, filled by the caller; same status.)
+- [x] **[YOU]** L1 score between two BoW vectors. (`Vocabulary::score`; same status.)
+- [x] **[YOU]** `SearchByBoW` in the matcher. (`features/bow_matching.*`, `searchByBoW(a, b, params)`: one function for keyframe-vs-frame and keyframe-vs-keyframe, validity flags select the keypoints that have map points; same status.)
+- [x] **[AGENT]** `ORBvoc.txt` → binary converter (faster loading). (`vocab_convert` target in `src/bow`, `Vocabulary::saveBinary` / `loadBinary`.)
+- [x] **[AGENT]** Google Benchmark for BoW transform. (`benchmarks/bow_benchmark.cpp`: transform, score, `searchByBoW`; real vocabulary when `ORB_VOCAB_PATH` is set, else a synthetic k = 10, L = 4 tree.)
+- [x] **[AGENT]** gtest: self-score, loader round-trip (text vs binary). (`tests/bow_test.cpp`, `tests/bow_matching_test.cpp`; tiny k = 3, L = 3 vocabulary built in the test.)
 
 **Exit criteria**
 
-- [ ] Self-score = 1.0.
-- [ ] `SearchByBoW` agrees with projection matches.
+- [x] Self-score = 1.0. (Tiny vocabulary, and the real `ORBvoc.txt`: loaded k = 10, L = 6, 1 082 073 nodes, 971 814 words; the real-file test runs only with `ORB_VOCAB_PATH` set, run once on gcc-debug.)
+- [ ] `SearchByBoW` agrees with projection matches. (Not done: needs real frames; the gtest checks it only against a synthetic known match set.)
+
+**Measured (gcc-debug, not release):** text load of `ORBvoc.txt` about 1.75 s, binary (49 MB) about 0.14 s; transform of 1000 random descriptors 1.3 ms, `searchByBoW` of 1000 x 1000 random descriptors 0.2 ms (real vocabulary, levelsUp = 4).
 
 ---
 
@@ -582,15 +584,17 @@ PnP = Perspective-n-Point: compute camera pose from 3D–2D matches. RANSAC = ra
 
 **Tasks**
 
-- [ ] **[YOU]** `KeyFrameDatabase` inverted index (word → keyframes).
-- [ ] **[YOU]** Relocalization candidate search.
-- [ ] **[YOU]** PnP + RANSAC: start with `cv::solvePnPRansac`.
+- [x] **[YOU]** `KeyFrameDatabase` inverted index (word → keyframes). (`src/map/keyframe_database.*`, held by the `Map` (`Map::keyFrameDatabase`, `Map::setKeyFrameBow`; `eraseKeyFrame` / `clear` keep it in step), so it follows the map lock and keyframe culling needs no extra call. Agent-written draft at the user's request, not yet reviewed by the user.)
+- [x] **[YOU]** Relocalization candidate search. (`KeyFrameDatabase::detectRelocalizationCandidates(map, bow)`: words shared with more than 0.8 x the best count, L1 score, groups with the 10 best covisible neighbors by accumulated score, groups above 0.75 x the best, best member of each, best group first. `detectLoopCandidates(map, query, minScore, connected)` is the same query for Phase 9. Same status.)
+- [x] **[YOU]** PnP + RANSAC: start with `cv::solvePnPRansac`. (`relocalize` in `src/tracking/tracker.*`: `searchByBoW` of each candidate's map points against the frame (nnRatio 0.75, at least 15 matches), `cv::solvePnPRansac` (AP3P, 300 iterations, 4 px; OpenCV draws its samples from a fixed-seed generator, so it is deterministic: tested), `optimizePose`, guided projection of the keyframe's other points (radius 10, distance 100, then radius 3, distance 64 if 30..50 inliers), accepted at 50 inliers; then the usual local map tracking. Wired in `Tracker`: used when the motion model and the last-pose search both fail, only with a vocabulary (`TrackerParams::vocabulary`, `relocalization`); a tracker with a vocabulary keeps its map while lost if it has more than 5 keyframes (the original's rule), else drops it after `maxLostFrames` as before. Without a vocabulary nothing changes (same 0.0367 m run). `TrackingResult::relocalized`. Same status.)
 - [ ] **[YOU]** Optional later: your own EPnP.
-- [ ] **[AGENT]** Test harness that drops N frames on purpose.
+- [x] **[AGENT]** Test harness that drops N frames on purpose. (`stereo_euroc --track --drop-frames START,COUNT` replaces those frames by black images; gtests `Relocalization.*` in `tests/tracker_test.cpp` drop 30 blank frames on the synthetic plane scene, `tests/keyframe_database_test.cpp`.)
 
 **Exit criteria**
 
-- [ ] System recovers after artificially dropping 30 frames.
+- [x] System recovers after artificially dropping 30 frames. Real data, V1_01_easy, full run, gcc-release, single thread, `stereo_euroc --track --local-mapping --vocab ORBvoc.bin --drop-frames 1000,30` (binary vocabulary from `vocab_convert`): the 30 black frames are lost, **frame 1030 (the first real one after the gap) is relocalized**, tracking continues to the end: 2882 / 2912 frames tracked (the 30 dropped have no pose), 1 relocalization, **ATE RMSE 0.0370 m** (mean 0.0345, max 0.0896), 116 keyframes; the same run without the gap: 0.0367 m (identical to the run without `--vocab`: 117 keyframes, 8432 points, so the vocabulary does not change the trajectory); the same gap without `--vocab`: the map is dropped after 10 lost frames and a new map starts, ATE 0.2356 m. Single run of each, not a median of 5. The relocalization needs 50 inliers: not tried on harder gaps (V1_02 / V1_03, or a gap with a long motion) and not on the other sequences.
+
+**What was run (agent):** `tools/dev/build.sh gcc-debug` and `tools/dev/test.sh gcc-debug` (all tests pass, including 9 `KeyFrameDatabase.*` and 6 `Relocalization.*`), `tools/dev/build.sh gcc-release`, the three real runs above. Not run: clang / ASan / TSan presets, lint (`lint_changed.sh`), Windows presets.
 
 ---
 
@@ -604,20 +608,48 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 
 **Tasks**
 
-- [ ] **[YOU]** Loop detection with 3-keyframe consistency check.
-- [ ] **[YOU]** `Sim3Solver`: Horn's closed-form method.
-  - Scale is fixed to 1 for stereo, like the original (`bFixScale = true`).
+- [x] **[YOU]** Loop detection with 3-keyframe consistency check.
+  - Agent-written draft, not yet reviewed by you: `LoopClosing::processKeyFrame(SharedMap&, KeyFrameId)` (`src/loop/loop_closing.*`, single thread, called by the tracker after local mapping, `--loop-closing`, needs `--local-mapping --vocab`). No detection until 10 keyframes after the last loop; minimum score = lowest BoW score against the covisible neighbors; `KeyFrameDatabase::detectLoopCandidates` (neighbors excluded); `loop::LoopConsistency<KeyFrameId>` (threshold 3, tests in `tests/loop_consistency_test.cpp`). The matching helpers (`src/loop/loop_matching.*`: BoW match, `searchBySim3`, projection with a corrected pose) reuse `searchByBoW` / `searchByProjection`.
+- [x] **[YOU]** `Sim3Solver`: Horn's closed-form method.
+  - Agent-written draft, not yet reviewed by you: `loop::Sim3Solver` (`src/loop/sim3_solver.*`, RANSAC + Horn quaternion method, fixed seed, `iterate(n)` returns `std::expected`, tests in `tests/sim3_solver_test.cpp`). Used by `LoopClosing`: RANSAC 5 iterations per candidate in turn, more than 20 inliers (the original accepts `> 20`), 300 iterations, then a guided search with the result and a refinement `optim::optimizeRelativePose` (`src/optim/relative_pose.*`, Ceres, fixed-scale SE3 with the two reprojection errors, Huber, 5 iterations, then 10 after a rejection (5 if nothing was rejected), chi2 10; a match rejected in round 1 stays rejected in the final count; test `tests/relative_pose_test.cpp`) instead of g2o's `OptimizeSim3`. The guided search (`searchBySim3`, radius 7.5, Hamming limit 100 = `TH_HIGH` as in the original (`LoopClosingParams::sim3MaxDescriptorDistance`; the projection searches use 50), both directions; a target keypoint that an earlier pair holds is not hidden from the search, the point's pair is dropped instead) starts from the raw RANSAC pose; the refinement recounts the inliers with the final pose (as `OptimizeSim3` does). A loop is accepted with at least 20 inliers after the refinement and at least 40 matches after projecting the loop neighborhood (keypoints that already hold a match are skipped inside the projection search). The 4x4 eigenproblem of Horn's method is a small Jacobi routine (Eigen's fixed 4x4 solver triggers a false `-Wnull-dereference` of GCC 15 at -O3 under `-Werror`).
+  - Scale is fixed to 1 for stereo, like the original (`bFixScale = true`): the Sim3 is an SE3 everywhere.
   - Why: stereo measures depth directly from a known baseline, so scale is observable and does not drift. Only rotation and translation need correction. Estimating scale would add noise for no benefit.
-- [ ] **[YOU]** `CorrectLoop` + map point fusion.
-- [ ] **[YOU]** Essential-graph optimization with Ceres (sparse solver).
+- [x] **[YOU]** `CorrectLoop` + map point fusion.
+  - Agent-written draft, not yet reviewed by you: `LoopClosing::correct`. Corrected poses of the current keyframe's neighbors by propagation (`Tic * Scw`), their points moved with them, matched loop points merged into the current keyframe (`applyFusion`), the loop neighborhood fused into every corrected keyframe (`fuseIntoKeyFrame`, radius 4, reuses `mapping/fusion`), new covisibility links, essential graph, global BA. Each stage is read, compute (no lock), apply (`SharedMap`). The loop point always survives a merge and the Sim3 fusion tests only the descriptor distance inside the radius (no reprojection test), as the original. Difference: the spanning tree is not stored in the map: the parent of a keyframe is its strongest covisible neighbor at the time `processKeyFrame` first sees it (kept in `LoopClosing`, re-derived if the parent was culled), earlier loop edges are kept in `LoopClosing`. After a loop the tracker takes the corrected pose and points of the keyframe as its last frame (the velocity is relative and stays valid); with `--loop-closing` the written trajectory is rebuilt from the final keyframe poses (every frame keeps its pose relative to its reference keyframe), the per-frame poses go to `<trajectory>.online.tum`.
+- [x] **[YOU]** Essential-graph optimization with Ceres (sparse solver).
+  - Agent-written draft, not yet reviewed by the user: `optim/essential_graph.*` (`optimizeEssentialGraph`: pure function, SE3 6-DOF poses because the stereo scale is fixed, residual `log(Tji * Tiw * Tjw^-1)`, Ceres SPARSE_NORMAL_CHOLESKY, 20 iterations, no robust loss) and its map side `loop/loop_adapters.*` (`buildEssentialGraphInput`: all keyframes, the loop keyframe fixed; loop connections, spanning tree, earlier loop edges, covisibility edges with weight >= 100, each pair once; `applyEssentialGraph`: poses, then points follow their reference keyframe or the keyframe that corrected them).
 - [ ] **[YOU]** Global BA in a separate thread, then merge results into the map.
-- [ ] **[AGENT]** Script: run all sequences 5 times, report median ATE table.
+  - Agent-written draft, not yet reviewed by the user: `optim/global_ba.*` (`globalBundleAdjustment`: `localBundleAdjustment` with only keyframe 0 fixed, SPARSE_SCHUR, 10 plain least-squares iterations (`GlobalBaParams::robust = false`, as `bRobust = false` of the original), stop token) and `loop/loop_adapters.*` (`buildGlobalBaInput` / `applyGlobalBa`). Run synchronously inside `LoopClosing::correct` after the essential graph (nothing is added to the map meanwhile). Not done: the separate thread and the merge of keyframes and points created while it runs (Phase 7 has no thread yet either).
+- [x] **[AGENT]** Script: run all sequences 5 times, report median ATE table.
 
 **Exit criteria**
 
-- [ ] Full ATE table, median of 5 runs.
+- [ ] Full ATE table, median of 5 runs. (Not run. One run each, see below.)
 - [ ] Within about 1.5× of the paper on most sequences.
 - [ ] V2_03 failure is acceptable (the paper fails too).
+
+**What was run (agent, loop closing):** `tools/dev/build.sh gcc-debug` and `tools/dev/test.sh gcc-debug` (all tests pass, including `LoopClosing.*` on a synthetic ring of 40 keyframes with accumulated drift: the loop closes at the last keyframe, the mean center error after alignment drops below 5 cm with global BA and by at least 30 % with the essential graph alone, no loop on an open arc; `LoopMatching.*`, `RelativePose.*`), `tools/dev/build.sh gcc-release`. Real data, gcc-release, single thread, `stereo_euroc --track --local-mapping --vocab ORBvoc.bin [--loop-closing]`, **one run each** (not a median of 5), ATE RMSE with `tools/eval/ate.py`:
+
+| Sequence | without `--loop-closing` | with (final, rebuilt from keyframes) | with, online (per-frame, `.online.tum`) | loops closed | paper |
+|---|---|---|---|---|---|
+| V1_01_easy | 0.0367 m | 0.0352 m | 0.0367 m | 0 | 0.035 |
+| V1_02_medium | 0.0458 m | 0.0205 m | 0.0227 m | 1 | 0.020 |
+| V1_03_difficult | 0.1028 m | 0.0662 m | 0.1222 m | 2 | 0.048 |
+| V2_01_easy | 0.0547 m | 0.0649 m (worse) | 0.0564 m | 1 | 0.037 |
+| V2_02_medium | 0.0969 m | 0.0231 m | 0.0609 m | 2 | 0.035 |
+
+(The "with" column of V1_02, V2_01, V2_02 was rerun after the review fixes of the relative-pose classification, the BoW weight skip, the guided search, the culled-reference chain, the Sim3 acceptance (`> 20`) and the essential-graph failure handling: before, 0.0190 / 0.0676 / 0.0246 m, after (Hamming limit 100 restored) 0.0205 / 0.0649 / 0.0231 m; V1_01 and V1_03 were not rerun. One run each.)
+
+(Before the review fixes of the Sim3 refinement, guided search, fusion and global BA: V1_02 0.0214 m, V2_01 0.0670 m; the others were not run then.)
+
+- The two columns are not exactly comparable: without the flag the trajectory is the per-frame online pose, with it the trajectory is rebuilt from the final keyframe poses. V1_01 closes no loop, so its 0.0367 -> 0.0352 comes from that rebuild alone (local BA keeps correcting the keyframes).
+- Comparison with the original ORB-SLAM2 on V1_01 - V2_03 (one run each, ATE, keyframes, points, loops, time): `docs/compare_original.md`, `tools/eval/compare_original.py`.
+- V1_01: no loop. The original ORB-SLAM2 closes none either (3 runs of the patched original in WSL2: no "Loop detected!"). About 110 keyframe queries have consistent candidates, none reaches 20 bag-of-words matches.
+- V1_02: the loop at frame 866 (40 Sim3 inliers, 198 matches after projection) moves the camera by 0.05 m. V1_03: 2 loops (e.g. frame 1450, 40 inliers, camera moved 0.23 m). V2_02: 2 loops (frames 649 and 895, 46 and 36 inliers).
+- V2_01: the loop at frame 2054 has only 28 Sim3 inliers (92 matches after projection), all on one surface 4.1 - 5.3 m away, and the Sim3 places the current keyframe about 0.25 m away from where the ground truth puts it (distance to the loop keyframe 1.47 m, truth 1.72 m, before the correction 1.67 m). The pose graph spreads this over the map. Not fixed: no stricter acceptance test than the counts above (20 refined inliers, 40 total matches) was added. Open for you to decide (for example a minimum spread of the inliers, or more inliers for the final decision).
+- Idea for V2_01, not implemented: the right-image residual (`uR`, the stereo disparity of the keypoints) is not part of the Sim3 refinement (two monocular reprojection errors only). A deviation to test: add the `uR` residual of the matched keypoints to `optimizeRelativePose` and to the inlier test, or require the loop to agree with the stereo depth. The review fixes barely changed V2_01 (0.0676 -> 0.0649 m, still worse than without loop closing).
+- Known limitations of the agent draft (not fixed): (1) the candidate and Sim3 stages compute under the shared read lock and the correction is applied without checking that the map did not change in between; in the single-thread build nothing else runs, but a threaded version needs a `mapRevision` check before the apply step. (2) Keyframes are ordered by creation serial where the order matters (spanning tree, global BA input, loop candidate scan), but `std::set` / `std::map` keyed by the slot ID still break some ties by ID. (3) The image bounds of the projection search are assumed to be [0, 2 cx] x [0, 2 cy] (the original uses the undistorted image corners). (4) The "10 keyframes since the last loop" test counts the keyframes seen by `processKeyFrame`, not keyframe ids. (5) The loop candidate order is the scan order by seed keyframe age, like the original, not sorted by score (relocalization keeps best group first).
+- Not run: V2_03, the 5-run median table, clang / ASan / TSan presets, lint (`lint_changed.sh`), Windows presets.
 
 ---
 
@@ -741,9 +773,9 @@ Phase 6 (map, keyframes, tracking against the local map; written by an agent at 
 - [x] Matcher benchmark
 
 ### Phase 5
-- [ ] `ORBvoc.txt` → binary converter
-- [ ] BoW transform benchmark
-- [ ] BoW gtests
+- [x] `ORBvoc.txt` → binary converter
+- [x] BoW transform benchmark
+- [x] BoW gtests
 
 ### Phase 6
 - [x] Generic `SlotMap<T>` container (generational IDs) + gtests
@@ -754,10 +786,12 @@ Phase 6 (map, keyframes, tracking against the local map; written by an agent at 
 - [ ] TSan CI job (Linux only)
 
 ### Phase 8
-- [ ] Frame-drop test harness
+- [x] Frame-drop test harness
 
 ### Phase 9
-- [ ] 5-run median ATE table script
+- [x] 5-run median ATE table script
+- [x] Loop detection + consistency, Sim3 (RANSAC + refinement), CorrectLoop + fusion, essential graph (agent drafts, not yet reviewed)
+- [ ] Global BA in a thread + merge (synchronous version only)
 
 ### Phase 10
 - [ ] Viewer (if the user chooses to delegate it)

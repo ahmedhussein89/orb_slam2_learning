@@ -2,7 +2,9 @@
 
 #include <CLI/CLI.hpp>
 
+#include <cstddef>
 #include <iostream>
+#include <vector>
 
 namespace orb::app {
 
@@ -29,6 +31,24 @@ std::expected<Options, int> parseOptions(std::span<char* const> args) {
                "With --track: run the full local mapping step on each new keyframe (point and keyframe culling, "
                "triangulation, fusion, local BA; single thread, off by default; supersedes --local-ba)")
       ->needs("--track");
+  app.add_option("--vocab", options.vocabPath,
+                 "With --track: bag-of-words vocabulary (ORBvoc.txt, or the binary file of vocab_convert). Keyframes "
+                 "get a bag of words and a lost tracker relocalizes (off without it)")
+      ->needs("--track")
+      ->check(CLI::ExistingFile);
+  app.add_flag("--loop-closing", options.loopClosing,
+               "With --track --local-mapping --vocab: detect loops on each new keyframe and correct them (Sim3, "
+               "essential graph, global BA; single thread, off by default). The written trajectory is rebuilt from "
+               "the final keyframe poses (the per-frame poses of the run go to <trajectory>.online.tum)")
+      ->needs("--local-mapping")
+      ->needs("--vocab");
+  std::vector<std::size_t> dropFrames;
+  app.add_option("--drop-frames", dropFrames,
+                 "With --track: START,COUNT: the frames START .. START+COUNT-1 are replaced by black images, to "
+                 "provoke a tracking loss (tests relocalization)")
+      ->needs("--track")
+      ->expected(2)
+      ->delimiter(',');
   app.add_option("--trajectory", options.trajectoryPath,
                  "TUM trajectory written by --track: cam0 pose T_wc per tracked frame (cam0 frame, not the IMU body "
                  "frame: convert with T_BS before evo, see tools/eval)");
@@ -57,6 +77,10 @@ std::expected<Options, int> parseOptions(std::span<char* const> args) {
     app.parse(argc, argv);
   } catch (const CLI::ParseError& expection) {
     return std::unexpected(app.exit(expection));
+  }
+  if (dropFrames.size() == 2) {
+    options.dropStart = dropFrames[0];
+    options.dropCount = dropFrames[1];
   }
   if (options.replayPath.empty() && (options.settingsPath.empty() || options.sequenceDir.empty())) {
     std::cerr << "--settings and --sequence are required unless --replay is given\n";

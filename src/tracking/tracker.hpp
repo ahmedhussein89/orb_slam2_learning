@@ -4,7 +4,10 @@
 /// compute, and apply side (change the map), so the `Tracker` can follow read -> compute -> apply.
 #pragma once
 
+#include "bow/vocabulary.hpp"
+#include "features/bow_matching.hpp"
 #include "features/projection_matching.hpp"
+#include "loop/loop_closing.hpp"
 #include "map/frame.hpp"
 #include "map/map.hpp"
 #include "mapping/local_mapping.hpp"
@@ -15,6 +18,8 @@
 #include <Eigen/Core>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -39,6 +44,19 @@ inline constexpr int kCovisibleNeighbors = 10;
 inline constexpr float kLocalMapRadius = 4.0F;
 inline constexpr float kLocalMapNnRatio = 0.8F;
 inline constexpr int kMinLocalMapInliers = 30;
+inline constexpr int kMinBowMatches = 15;
+inline constexpr int kRansacIterations = 300;
+inline constexpr float kRansacReprojectionError = 4.0F;
+inline constexpr double kRansacConfidence = 0.99;
+inline constexpr int kMinPnpInliers = 10;
+inline constexpr int kRelocalizationMinInliers = 50;
+inline constexpr float kGuidedRadius = 10.0F;
+inline constexpr int kGuidedDescriptorDistance = 100;
+inline constexpr int kNarrowSearchMinInliers = 30;
+inline constexpr float kNarrowRadius = 3.0F;
+inline constexpr int kNarrowDescriptorDistance = 64;
+inline constexpr float kRelocalizationNnRatio = 0.75F;
+inline constexpr std::size_t kKeepMapKeyFrames = 5;
 }  // namespace detail
 
 /// Stereo keyframe decision (the original's `NeedNewKeyFrame` for stereo, single-thread: local mapping is always idle,
@@ -67,6 +85,30 @@ struct KeyFrameDecisionInput final {
 /// @param input Counts of the tracked frame.
 /// @param params Thresholds.
 [[nodiscard]] bool needNewKeyFrame(const KeyFrameDecisionInput& input, const KeyFrameDecisionParams& params = {});
+
+/// Relocalization settings (the original's `Relocalization`). Defaults are the original ORB-SLAM2 values where it has a
+/// counterpart.
+struct RelocalizationParams final {
+  CandidateParams candidates{};  ///< Keyframe database query.
+  /// Bag-of-words match of a candidate keyframe against the frame (keyframe keypoints that have a map point only).
+  BowMatchParams bow{.nnRatio = detail::kRelocalizationNnRatio};
+  int minBowMatches = detail::kMinBowMatches;  ///< A candidate with fewer matches is dropped.
+  /// `cv::solvePnPRansac` (AP3P minimal sets). OpenCV draws its random samples from a fixed-seed generator, so the
+  /// result is deterministic.
+  int ransacIterations = detail::kRansacIterations;
+  float ransacReprojectionError = detail::kRansacReprojectionError;  ///< Inlier threshold [px].
+  double ransacConfidence = detail::kRansacConfidence;
+  int minPnpInliers = detail::kMinPnpInliers;  ///< Fewer RANSAC inliers: next candidate.
+  /// The frame is relocalized when the pose optimization (after the guided searches) keeps at least this many points.
+  int minInliers = detail::kRelocalizationMinInliers;
+  /// First guided search of the keyframe's other map points: radius [px] and descriptor limit.
+  float guidedRadius = detail::kGuidedRadius;
+  int guidedDescriptorDistance = detail::kGuidedDescriptorDistance;
+  /// If 30 .. `minInliers` points survive, a second, tighter search (original: radius 3, distance 64).
+  int narrowSearchMinInliers = detail::kNarrowSearchMinInliers;
+  float narrowRadius = detail::kNarrowRadius;
+  int narrowDescriptorDistance = detail::kNarrowDescriptorDistance;
+};
 
 /// Settings of the tracker. Defaults follow the original ORB-SLAM2 where it has a counterpart.
 struct TrackerParams final {
@@ -103,6 +145,18 @@ struct TrackerParams final {
 
   KeyFrameDecisionParams keyFrame{};  ///< Keyframe decision thresholds.
 
+  /// Bag-of-words vocabulary. If set, every keyframe gets its bag of words and is indexed in the map's keyframe
+  /// database, and a frame that cannot be tracked is relocalized against the map (`relocalization`). Null (default):
+  /// no bag of words, no relocalization, the tracker behaves exactly as before.
+  std::shared_ptr<const Vocabulary> vocabulary;
+  bool relocalization = true;  ///< Relocalize when tracking fails (needs `vocabulary`).
+  RelocalizationParams relocalizer{};
+
+  /// Close loops after each keyframe (single thread, after local mapping). Needs `localMapping` and `vocabulary`;
+  /// without either it does nothing. Off by default: the tracker then behaves exactly as before.
+  bool loopClosing = false;
+  LoopClosingParams loopClosingParams{};
+
   /// Projection matcher settings: the original's last-frame search (`ORBmatcher(0.9, true)`: orientation check on,
   /// no ratio test). `matcher.radius` is overwritten by the search radii above.
   ProjectionMatchParams matcher{.checkOrientation = true};
@@ -131,6 +185,13 @@ struct TrackingResult final {
   int numMatches = 0;                                   ///< Matches of the last pose optimization.
   int numInliers = 0;                                   ///< Map point inliers among them.
   bool keyFrameInserted = false;  ///< The frame became a keyframe (also the first keyframe of an initialization).
+  bool relocalized = false;       ///< The pose of this frame comes from relocalization (the state is `ok` again).
+  bool loopClosed = false;        ///< A loop was closed on this frame's keyframe (`tcw` is the corrected pose).
+  /// Reference keyframe of this frame and the pose of the frame relative to it (`tcw = tcr * reference.tcw`). A later
+  /// correction of the keyframe (local BA, loop closing) moves the frame with it: the final trajectory is made from
+  /// these. Invalid / identity if the frame was not tracked.
+  KeyFrameId referenceKeyFrame{};
+  Sophus::SE3d tcr{};
 };
 
 /// 3D points to search in a frame, as plain parallel arrays (entry `i` of every non-empty array is point `i`), plus
@@ -247,6 +308,42 @@ struct LocalMapResult final {
                                            const SearchPoints& attemptPoints, const SearchPoints& localPoints,
                                            const TrackerParams& params = {});
 
+/// What relocalization needs of one candidate keyframe, copied out of the map under the read lock.
+struct RelocalizationCandidate final {
+  KeyFrameId keyFrame;
+  std::vector<cv::KeyPoint> keypoints;
+  cv::Mat descriptors;                        ///< Own copy, one 32-byte row per keypoint.
+  FeatureVector features;                     ///< Direct index of the keyframe (`KeyFrame::bowFeatures`).
+  std::vector<std::uint8_t> hasPoint;         ///< Per keypoint: 1 if it has a live map point.
+  std::vector<std::int32_t> pointOfKeypoint;  ///< Per keypoint: index into `points`, -1 = none.
+  SearchPoints points;               ///< The map points of the keyframe; `levels` / `angles` are the keypoint's.
+  std::vector<double> maxDistances;  ///< Per point: `MapPoint::maxDistance` (predicts the level when projecting).
+};
+
+/// Relocalization candidates (read side, call it under `SharedMap::read`): the keyframes the database proposes for a
+/// frame with bag of words `bow`, best first, with their keypoints and map points.
+[[nodiscard]] std::vector<RelocalizationCandidate> relocalizationCandidates(const Map& map, const BowVector& bow,
+                                                                            const CandidateParams& params = {});
+
+/// Result of `relocalize`. If `attempt.success`, `attempt.inliers` index `points` (the winning keyframe's map points),
+/// so it can feed `buildLocalMap` / `trackLocalMap` like a motion model attempt.
+struct RelocalizationResult final {
+  TrackAttempt attempt;
+  SearchPoints points;
+  KeyFrameId keyFrame;  ///< The keyframe that gave the pose (invalid if it failed).
+};
+
+/// Relocalization (compute side): for each candidate in order, match its map points to the frame through the bag of
+/// words, estimate the pose with `cv::solvePnPRansac`, refine it with the pose optimizer, add matches by guided
+/// projection of the keyframe's other points (twice if the first round is short) and accept the first candidate that
+/// keeps `params.relocalizer.minInliers` points. Pure function (deterministic).
+/// @param frame Frame to relocalize (left keypoints, descriptors, stereo).
+/// @param frameBow Bag of words and direct index of the frame (same vocabulary and levelsUp as the keyframes').
+/// @param candidates From `relocalizationCandidates`.
+[[nodiscard]] RelocalizationResult relocalize(const Frame& frame, const Vocabulary::Transformed& frameBow,
+                                              std::span<const RelocalizationCandidate> candidates,
+                                              const TrackerParams& params = {});
+
 /// Map initialization (apply side, call it under `SharedMap::write`): adds `frame` at `tcw` as a keyframe with one map
 /// point per keypoint with a stereo depth. Returns an invalid ID and changes nothing if there are fewer than
 /// `params.minInitPoints` such keypoints.
@@ -270,7 +367,7 @@ KeyFrameId insertKeyFrame(Map& map, const Frame& frame, const Sophus::SE3d& tcw,
 /// frame every frame and re-initializes (new map) after `maxLostFrames` failures.
 class Tracker final {
  public:
-  explicit Tracker(const TrackerParams& params = {}) : settings(params) {}
+  explicit Tracker(const TrackerParams& params = {}) : settings(params), loopCloser(params.loopClosingParams) {}
 
   /// Tracks one frame. The frames must come in time order. `frame.tcw` is ignored.
   /// @return Pose and state after this frame (see `TrackingResult`).
@@ -287,6 +384,13 @@ class Tracker final {
   TrackingResult trackExisting(const Frame& frame);
   /// Local mapping step (`processKeyFrame`) for the keyframe just inserted, if enabled.
   void runLocalMapping(KeyFrameId keyFrame);
+  /// Loop closing step for the keyframe just inserted, if enabled. True if a loop was closed (the map moved).
+  bool runLoopClosing(KeyFrameId keyFrame);
+  [[nodiscard]] bool canRelocalize() const { return settings.relocalization && settings.vocabulary != nullptr; }
+  /// Bag of words of the frame's descriptors; empty without a vocabulary or without keypoints.
+  [[nodiscard]] std::optional<Vocabulary::Transformed> transformFrame(const Frame& frame) const;
+  /// Read + compute: relocalizes the frame against the map. Fails (default result) without a vocabulary.
+  [[nodiscard]] RelocalizationResult relocalizeFrame(const Frame& frame) const;
   /// Adds this frame's visible / found counts to the map points (`LocalMapResult::visible`, `points`).
   void recordSearchCounts(const LocalMapResult& local);
   /// The frame is tracked at `tcw` with `points`: keyframe decision and insertion, then it becomes the last frame.
@@ -296,6 +400,7 @@ class Tracker final {
   TrackerParams settings;
   TrackingState trackerState = TrackingState::notInitialized;
   SharedMap sharedMap;
+  LoopClosing loopCloser;
   std::uint64_t frameSerial = 0;            ///< Serial of the frame being tracked (1 for the first).
   Sophus::SE3d lastTcw;                     ///< Last good pose.
   Frame lastFrame;                          ///< Last tracked frame ...
@@ -304,6 +409,7 @@ class Tracker final {
   Sophus::SE3d velocity;  ///< Valid only when `hasVelocity`.
   bool hasVelocity = false;
   int lostFrames = 0;
+  bool loopClosedOnFrame = false;  ///< Set by `acceptFrame` when its keyframe closed a loop.
 };
 
 }  // namespace orb

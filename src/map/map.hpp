@@ -4,12 +4,15 @@
 
 #include "core/slot_map.hpp"
 #include "map/keyframe.hpp"
+#include "map/keyframe_database.hpp"
 #include "map/map_point.hpp"
 
 #include <Eigen/Core>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <utility>
@@ -44,6 +47,26 @@ class Map final {
   [[nodiscard]] const KeyFrame* keyFrame(KeyFrameId handle) const { return keyFrameArena.get(handle); }
   /// The map point of `handle`, or nullptr if the ID is stale or invalid.
   [[nodiscard]] const MapPoint* mapPoint(MapPointId handle) const { return mapPointArena.get(handle); }
+
+  /// Inverted index word -> keyframes over the keyframes that have a bag of words (`setKeyFrameBow`).
+  [[nodiscard]] const KeyFrameDatabase& keyFrameDatabase() const { return keyFrameIndex; }
+
+  /// Where a keyframe that was erased with `eraseKeyFrame` was, relative to the keyframe that took its place.
+  struct ErasedKeyFrame final {
+    KeyFrameId parent;  ///< The best covisible neighbor at the time (may have been erased since).
+    Sophus::SE3d tcp;   ///< `tcw(erased) * tcw(parent)^-1` at the time of the erase.
+  };
+
+  /// A pose given relative to a reference keyframe that may be gone: `trelative * tcw(alive)` is the pose in the world.
+  struct ResolvedReference final {
+    KeyFrameId alive;
+    Sophus::SE3d trelative;  ///< Reference keyframe relative to `alive` (identity if the reference is alive).
+  };
+
+  /// Follows the records of erased keyframes (the original's `mTcp` chain through the spanning-tree parents) from
+  /// `reference` to a keyframe that is alive. Nullopt if the chain ends in a keyframe that was erased without a
+  /// neighbor, or the ID was never in this map.
+  [[nodiscard]] std::optional<ResolvedReference> resolveReference(KeyFrameId reference) const;
 
   /// Goes up on every change of the map (for snapshot publishers: "did anything change?").
   [[nodiscard]] std::uint64_t revision() const { return mapRevision; }
@@ -108,6 +131,10 @@ class Map final {
   /// data (map point normals, covisibility) is not updated.
   bool setKeyFramePose(KeyFrameId handle, const Sophus::SE3d& tcw);
 
+  /// Stores the bag of words of a keyframe and (re)indexes it in the keyframe database; `eraseKeyFrame` and `clear`
+  /// remove it again. Returns false for a stale ID. Does not change `revision()` (nothing a snapshot shows).
+  bool setKeyFrameBow(KeyFrameId handle, BowVector bow, FeatureVector features);
+
   /// Sets the position of a map point. Returns false for a stale ID. Call `updateMapPoint` afterwards to refresh the
   /// normal and the distance range.
   bool setMapPointPosition(MapPointId point, const Eigen::Vector3d& positionW);
@@ -121,7 +148,8 @@ class Map final {
   /// keyframes may go (e.g. never the first one).
   bool eraseKeyFrame(KeyFrameId handle);
 
-  /// Erases every keyframe and map point (all IDs become stale). The serial counter keeps counting.
+  /// Erases every keyframe and map point (all IDs become stale; the erase records are dropped too). The serial counter
+  /// keeps counting.
   void clear();
 
  private:
@@ -133,7 +161,9 @@ class Map final {
 
   SlotMap<KeyFrame> keyFrameArena;
   SlotMap<MapPoint> mapPointArena;
-  std::uint64_t nextSerial = 1;  ///< Shared by keyframes and points; only goes up.
+  KeyFrameDatabase keyFrameIndex;
+  std::map<KeyFrameId, ErasedKeyFrame> erasedKeyFrames;  ///< Kept for `resolveReference`; `clear` empties it.
+  std::uint64_t nextSerial = 1;                          ///< Shared by keyframes and points; only goes up.
   std::uint64_t mapRevision = 0;
 };
 

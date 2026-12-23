@@ -30,6 +30,11 @@ struct Options final {
   bool track = false;
   bool localBa = false;       ///< --local-ba: run local BA after each keyframe insertion (with --track).
   bool localMapping = false;  ///< --local-mapping: run the full single-thread local mapping step (with --track).
+  bool loopClosing = false;   ///< --loop-closing: close loops after each keyframe (with --local-mapping and --vocab).
+  std::filesystem::path
+      vocabPath;              ///< --vocab: ORBvoc.txt or its binary form (with --track). Empty = no relocalization.
+  std::size_t dropStart = 0;  ///< --drop-frames start,count: first frame replaced by a black image ...
+  std::size_t dropCount = 0;  ///< ... and how many (0 = none). Simulates a tracking loss (with --track).
   std::filesystem::path sessionPath{"last_session.txt"};  ///< Session file written by --track (empty = off).
   std::filesystem::path replayPath;  ///< --replay: session file to replay; no SLAM computation. Empty = normal run.
 };

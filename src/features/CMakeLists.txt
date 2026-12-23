@@ -1,6 +1,7 @@
 # orb_slam2_features: ORB feature extraction kernels (pyramid, grid FAST, quadtree, orientation, rBRIEF, extractor).
 # Depends on core (StereoCamera) and OpenCV; the public headers expose cv::Mat and cv::KeyPoint (both in opencv_core).
 add_library(orb_slam2_features STATIC
+  bow_matching.cpp
   brief_pattern.cpp
   fast_grid.cpp
   image_pyramid.cpp

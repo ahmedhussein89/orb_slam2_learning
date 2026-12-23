@@ -72,6 +72,7 @@ std::vector<ProjectionMatch> searchByProjection(const ProjectionCandidates& cand
   assert(candidates.angles.empty() || candidates.angles.size() == nCandidates);
   assert(candidates.normals.empty() || candidates.normals.size() == nCandidates);
   assert(target.uRight.empty() || target.uRight.size() == nKeypoints);
+  assert(target.excluded.empty() || target.excluded.size() == nKeypoints);
   assert(target.descriptors.rows == static_cast<int>(nKeypoints) && target.descriptors.cols == kDescriptorBytes);
   assert(!params.checkOrientation || candidates.angles.size() == nCandidates);
 
@@ -84,6 +85,7 @@ std::vector<ProjectionMatch> searchByProjection(const ProjectionCandidates& cand
   const Eigen::Vector3d cameraCenterW = target.tcw.inverse().translation();
   const bool useViewing = !candidates.normals.empty();
   const bool haveRight = !target.uRight.empty();
+  const bool haveExcluded = !target.excluded.empty();
 
   // Step 1-4: best keypoint of each candidate.
   std::vector<std::uint32_t> found;  // reused grid query buffer
@@ -120,6 +122,7 @@ std::vector<ProjectionMatch> searchByProjection(const ProjectionCandidates& cand
     int secondLevel = -1;
     std::uint32_t bestKeypoint = kNone;
     for (const std::uint32_t k : found) {
+      if (haveExcluded && target.excluded[k] != 0) continue;
       if (haveRight && target.uRight[k] >= 0.0F && std::abs(uRightProjected - target.uRight[k]) > radius) continue;
       const int distance = descriptorDistance(descriptor, target.descriptors.ptr<unsigned char>(static_cast<int>(k)));
       const int keypointLevel = target.keypoints[k].octave;

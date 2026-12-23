@@ -1,24 +1,33 @@
 include(GoogleTest)
 
 add_executable(orb_slam2_tests
+  bow_matching_test.cpp
+  bow_test.cpp
   config_test.cpp
   culling_test.cpp
   depth_overlay_test.cpp
+  essential_graph_test.cpp
   euroc_groundtruth_test.cpp
   fast_grid_test.cpp
   frame_test.cpp
   fusion_test.cpp
+  global_ba_test.cpp
   image_pyramid_test.cpp
+  keyframe_database_test.cpp
   local_ba_adapter_test.cpp
   local_ba_integration_test.cpp
   local_ba_test.cpp
   local_mapping_test.cpp
+  loop_closing_test.cpp
+  loop_consistency_test.cpp
   orientation_test.cpp
   playback_gate_test.cpp
   pose_optimizer_test.cpp
   projection_matching_test.cpp
   quadtree_test.cpp
   rbrief_test.cpp
+  relative_pose_test.cpp
+  sim3_solver_test.cpp
   slot_map_test.cpp
   core_test.cpp
   io_test.cpp
@@ -36,9 +45,11 @@ add_executable(orb_slam2_tests
   triangulation_test.cpp
 )
 target_link_libraries(orb_slam2_tests PRIVATE
+  orb_slam2::bow
   orb_slam2::core
   orb_slam2::features
   orb_slam2::io
+  orb_slam2::loop
   orb_slam2::map
   orb_slam2::mapping
   orb_slam2::optim
