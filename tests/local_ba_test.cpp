@@ -198,7 +198,7 @@ TEST(LocalBa, ObservationBehindTheCameraAndBadIndexAreOutliers) {
 
 TEST(LocalBa, StopTokenSetBeforeTheCallAbortsWithoutChange) {
   const Scene scene = makeScene(kSeedStop);
-  const std::stop_source source;
+  std::stop_source source;
   source.request_stop();
   const LocalBaResult result = localBundleAdjustment(scene.problem, kCam, {}, source.get_token());
   EXPECT_TRUE(result.stopped);
