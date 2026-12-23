@@ -22,6 +22,8 @@ jobs:
           - { preset: gcc-release, os: ubuntu-24.04 }
           - { preset: clang-release, os: ubuntu-24.04 }
           - { preset: linux-asan, os: ubuntu-24.04 }
+          # ThreadSanitizer (Linux only; MSVC has no TSan). Same steps as linux-asan.
+          - { preset: linux-tsan, os: ubuntu-24.04 }
     env:
       # vcpkg's default binary cache; actions/cache saves and restores it between runs.
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-binary-cache
@@ -88,6 +90,9 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }}
 
       - name: Test
+        env:
+          # Only read by the linux-tsan job: silences OpenCV thread pool reports (also set in the test preset).
+          TSAN_OPTIONS: suppressions=${{ github.workspace }}/tools/ci/tsan.supp
         run: ctest --preset ${{ matrix.preset }}
 
   # Viewer build (glviz submodule). Existing jobs above stay viewer-off, which covers

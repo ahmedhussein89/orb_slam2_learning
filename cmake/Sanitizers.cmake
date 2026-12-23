@@ -49,7 +49,12 @@ else()
   endif()
   list(JOIN _orb_san_list "," _orb_san_arg)
   # no-recover: the first report fails the test instead of scrolling past.
-  add_compile_options(-fsanitize=${_orb_san_arg} -fno-sanitize-recover=all -fno-omit-frame-pointer -O1 -g)
+  # thread builds use -O0: GCC 15 at -O1 raises false -Wnull-dereference inside Eigen/Ceres templates (not our code).
+  set(_orb_san_opt -O1)
+  if(ORB_SANITIZE STREQUAL "thread")
+    set(_orb_san_opt -O0)
+  endif()
+  add_compile_options(-fsanitize=${_orb_san_arg} -fno-sanitize-recover=all -fno-omit-frame-pointer ${_orb_san_opt} -g)
   add_link_options(-fsanitize=${_orb_san_arg})
   # libstdc++ bounds checks (operator[], front(), ...); libc++ and other standard libraries ignore it.
   add_compile_definitions(_GLIBCXX_ASSERTIONS)

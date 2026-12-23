@@ -1,0 +1,6 @@
+# TSan false positives from OpenCV's thread pool (OpenCV is not TSan-instrumented).
+race:cv::ParallelJob
+race:cv::ThreadPool
+race:cv::WorkerThread
+race:cv::resizeGeneric_Invoker
+race:cv::ParallelLoopBody
