@@ -477,9 +477,17 @@ TEST(Tracker, LocalBaAfterKeyFrameInsertionRefinesTheMapAndKeepsItConsistent) {
   const std::vector<Eigen::Vector3d> original = summarize(plain);
   ASSERT_FALSE(refined.empty());
   ASSERT_FALSE(original.empty());
-  // Local BA ran and moved something, but nothing blew up: every refined point stays near the plane (depth 3 m).
+  // Local BA ran and moved something, but nothing blew up: the refined points stay near the plane (depth 3 m).
+  // Individual points are only as good as their stereo depth: a few keypoints get a disparity error of about 1.5 px
+  // (z = 3.3 m even without BA), and BA balances that against the parallax between keyframes (up to 0.6 m with clang,
+  // 0.35 m with gcc: the exact keypoint set depends on floating point rounding). So bound the outliers loosely and
+  // check the typical point tightly.
   EXPECT_NE(refined, original);
-  for (const Eigen::Vector3d& position : refined) EXPECT_NEAR(position.z(), PlaneSequence::kPlaneDepth, 0.5);
+  std::vector<double> errors;
+  for (const Eigen::Vector3d& position : refined) errors.push_back(std::abs(position.z() - PlaneSequence::kPlaneDepth));
+  std::ranges::sort(errors);
+  EXPECT_LT(errors[errors.size() / 2], 0.1);
+  EXPECT_LT(errors.back(), 1.0);
 }
 
 TEST(Tracker, LocalMappingKeepsTheMapConsistentAndCountsPointSearches) {
