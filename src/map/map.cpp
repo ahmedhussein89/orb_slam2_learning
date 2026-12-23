@@ -202,6 +202,17 @@ bool Map::addPointSearchCounts(MapPointId point, int visible, int found) {
   return true;
 }
 
+bool Map::setKeyFrameBow(KeyFrameId handle, BowVector bow, FeatureVector features) {
+  KeyFrame* keyFrame = mutableKeyFrame(handle);
+  if (keyFrame == nullptr) {
+    return false;
+  }
+  keyFrame->bow = std::move(bow);
+  keyFrame->bowFeatures = std::move(features);
+  keyFrameIndex.add(handle, keyFrame->bow);
+  return true;
+}
+
 bool Map::eraseKeyFrame(KeyFrameId handle) {
   const KeyFrame* target = mutableKeyFrame(handle);
   if (target == nullptr) {
@@ -223,7 +234,13 @@ bool Map::eraseKeyFrame(KeyFrameId handle) {
                     [&](const CovisibilityEdge& edgeRef) { return edgeRef.keyFrame == handle; });
     }
   }
+  if (!neighbors.empty()) {  // the covisibility edges are sorted: the first is the strongest
+    if (const KeyFrame* parent = keyFrameArena.get(neighbors.front()); parent != nullptr) {
+      erasedKeyFrames[handle] = {.parent = neighbors.front(), .tcp = target->tcw * parent->tcw.inverse()};
+    }
+  }
   keyFrameArena.erase(handle);
+  keyFrameIndex.erase(handle);
   ++mapRevision;
   for (const KeyFrameId neighbor : neighbors) {
     updateCovisibility(neighbor);
@@ -289,9 +306,26 @@ bool Map::updateCovisibility(KeyFrameId handle) {
   return true;
 }
 
+std::optional<Map::ResolvedReference> Map::resolveReference(KeyFrameId reference) const {
+  Sophus::SE3d relative;
+  KeyFrameId current = reference;
+  // Every record points to a keyframe that was alive when it was made, so the chain only moves forward in time.
+  while (keyFrameArena.get(current) == nullptr) {
+    const auto record = erasedKeyFrames.find(current);
+    if (record == erasedKeyFrames.end()) {
+      return std::nullopt;
+    }
+    relative = relative * record->second.tcp;
+    current = record->second.parent;
+  }
+  return ResolvedReference{.alive = current, .trelative = relative};
+}
+
 void Map::clear() {
+  erasedKeyFrames.clear();
   keyFrameArena.clear();
   mapPointArena.clear();
+  keyFrameIndex.clear();
   ++mapRevision;
 }
 
@@ -371,6 +405,11 @@ std::vector<std::string> Map::invariantViolations() const {
   std::ranges::sort(serials);
   if (std::ranges::adjacent_find(serials) != serials.end()) {
     out.emplace_back("serials are not unique");
+  }
+  for (const KeyFrameId indexed : keyFrameIndex.indexedKeyFrames()) {
+    if (!keyFrameArena.contains(indexed)) {
+      out.push_back(std::format("keyframe database: entry {} is not a live keyframe", indexed.index));
+    }
   }
   return out;
 }

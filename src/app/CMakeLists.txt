@@ -8,6 +8,7 @@ add_executable(stereo_euroc
 )
 
 target_link_libraries(stereo_euroc PRIVATE
+  orb_slam2::bow
   orb_slam2::core
   orb_slam2::features
   orb_slam2::io

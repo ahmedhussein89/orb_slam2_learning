@@ -2,6 +2,7 @@
 /// `KeyFrame`: the immutable-by-convention snapshot of a tracked frame that lives in the map, and its ID type.
 #pragma once
 
+#include "core/bow_types.hpp"
 #include "core/slot_map.hpp"
 #include "core/stereo_camera.hpp"
 
@@ -54,6 +55,11 @@ struct KeyFrame final {
   std::vector<MapPointId> points;  ///< Per keypoint: the map point it observes; invalid ID = none.
   /// Keyframes that share map points with this one: weight descending, ties by serial ascending.
   std::vector<CovisibilityEdge> covisibility;
+
+  /// Bag-of-words of the descriptors, empty until someone fills them (`Vocabulary::transform(descriptors)`; the map
+  /// does not depend on the vocabulary). `bowFeatures` is the direct index for `searchByBoW`.
+  BowVector bow;
+  FeatureVector bowFeatures;
 
   /// Camera center in the world frame (translation of `tcw.inverse()`).
   [[nodiscard]] Eigen::Vector3d cameraCenter() const { return tcw.inverse().translation(); }

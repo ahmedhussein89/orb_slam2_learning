@@ -3,7 +3,9 @@
 
 add_subdirectory(core)
 add_subdirectory(features)
+add_subdirectory(bow)
 add_subdirectory(io)
+add_subdirectory(loop)
 add_subdirectory(map)
 add_subdirectory(mapping)
 add_subdirectory(optim)

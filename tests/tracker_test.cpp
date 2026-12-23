@@ -1,5 +1,6 @@
 #include "tracking/tracker.hpp"
 
+#include "bow_test_util.hpp"
 #include "features/orb_extractor.hpp"
 #include "map/map.hpp"
 #include "test_images.hpp"
@@ -15,6 +16,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -606,4 +608,133 @@ TEST(Tracking, ReferenceMatchesCountWeightedObservations) {
     EXPECT_EQ(local.reference, newest);
     EXPECT_EQ(local.referenceMatches, weighted);
   });
+}
+
+// ---- Relocalization ---------------------------------------------------------------------------------------------
+
+namespace {
+
+/// A tracker with the tiny test vocabulary (relocalization on) that never drops its map on its own.
+orb::TrackerParams relocalizationParams() {
+  orb::TrackerParams params;
+  params.vocabulary = std::make_shared<const orb::Vocabulary>(bowtest::tinyVocabulary());
+  params.maxLostFrames = 1000;
+  return params;
+}
+
+constexpr double kJump = 1.0;  // m = 145 px of shift: far outside the search window of the last pose fallback
+constexpr int kDroppedFrames = 30;
+constexpr int kTracked = 6;  // frames tracked before the loss
+
+/// The camera is "covered" for `count` frames after frame `first`: blank frames (one built, then copied).
+void dropFrames(orb::Tracker& tracker, const PlaneSequence& sequence, int first, int count) {
+  const orb::Frame blank = sequence.blankFrame(first);
+  for (int k = first; k < first + count; ++k) {
+    orb::Frame frame = blank;
+    frame.timestampNs = 1000000000LL * k;
+    EXPECT_EQ(tracker.track(frame).state, orb::TrackingState::lost) << "dropped frame " << k;
+  }
+}
+
+}  // namespace
+
+TEST(Relocalization, KeyFramesGetTheirBagOfWordsAndAreIndexedOnlyWithAVocabulary) {
+  const PlaneSequence sequence;
+  orb::Tracker plain;
+  orb::Tracker withVocabulary(relocalizationParams());
+  for (int k = 0; k < 4; ++k) {
+    plain.track(sequence.frame(k));
+    withVocabulary.track(sequence.frame(k));
+  }
+  EXPECT_EQ(plain.map().read([](const orb::Map& map) { return map.keyFrameDatabase().size(); }), 0U);
+  withVocabulary.map().read([](const orb::Map& map) {
+    EXPECT_EQ(map.keyFrameDatabase().size(), map.keyFrames().size());
+    EXPECT_GE(map.keyFrames().size(), 1U);
+    map.keyFrames().forEach([](orb::KeyFrameId, const orb::KeyFrame& keyFrame) {
+      EXPECT_FALSE(keyFrame.bow.empty());
+      EXPECT_FALSE(keyFrame.bowFeatures.empty());
+    });
+    EXPECT_TRUE(map.invariantViolations().empty());
+  });
+}
+
+TEST(Relocalization, WithoutAVocabularyTheMapIsDroppedAndTheJumpIsNotRecovered) {
+  const PlaneSequence sequence;
+  orb::Tracker tracker;
+  for (int k = 0; k < kTracked; ++k) ASSERT_EQ(tracker.track(sequence.frame(k)).state, orb::TrackingState::ok);
+  const orb::Frame blank = sequence.blankFrame(kTracked);
+  for (int k = 0; k < kDroppedFrames; ++k) tracker.track(blank);
+  // The map was dropped after 10 lost frames; the next frame starts a new map at the last good pose, not at x = 1 m.
+  const orb::TrackingResult result = tracker.track(sequence.frameAt(100, kJump));
+  EXPECT_FALSE(result.relocalized);
+  EXPECT_LT(result.tcw.inverse().translation().x(), 0.5 * kJump);
+}
+
+TEST(Relocalization, RecoversAfterThirtyDroppedFramesAndThePoseIsRight) {
+  const PlaneSequence sequence;
+  orb::Tracker tracker(relocalizationParams());
+  for (int k = 0; k < kTracked; ++k) ASSERT_EQ(tracker.track(sequence.frame(k)).state, orb::TrackingState::ok);
+  dropFrames(tracker, sequence, kTracked, kDroppedFrames);
+  ASSERT_EQ(tracker.state(), orb::TrackingState::lost);
+
+  const orb::TrackingResult result = tracker.track(sequence.frameAt(100, kJump));
+  ASSERT_EQ(result.state, orb::TrackingState::ok);
+  EXPECT_TRUE(result.relocalized);
+  EXPECT_GE(result.numInliers, 30);
+  EXPECT_NEAR(result.tcw.inverse().translation().x(), kJump, 0.02);
+  EXPECT_NEAR(result.tcw.inverse().translation().y(), 0.0, 0.02);
+  EXPECT_NEAR(result.tcw.inverse().translation().z(), 0.0, 0.02);
+
+  // Tracking goes on from the recovered pose and the map stays consistent and indexed.
+  const orb::TrackingResult next = tracker.track(sequence.frameAt(101, kJump + PlaneSequence::kStep));
+  EXPECT_EQ(next.state, orb::TrackingState::ok);
+  EXPECT_FALSE(next.relocalized);
+  EXPECT_NEAR(next.tcw.inverse().translation().x(), kJump + PlaneSequence::kStep, 0.02);
+  tracker.map().read([](const orb::Map& map) {
+    EXPECT_TRUE(map.invariantViolations().empty());
+    EXPECT_EQ(map.keyFrameDatabase().size(), map.keyFrames().size());
+  });
+}
+
+TEST(Relocalization, IsDeterministic) {
+  const PlaneSequence sequence;
+  orb::Tracker a(relocalizationParams());
+  orb::Tracker b(relocalizationParams());
+  for (int k = 0; k < kTracked; ++k) {
+    const orb::Frame frame = sequence.frame(k);
+    a.track(frame);
+    b.track(frame);
+  }
+  dropFrames(a, sequence, kTracked, 2);
+  dropFrames(b, sequence, kTracked, 2);
+  const orb::Frame jumped = sequence.frameAt(100, kJump);
+  const orb::TrackingResult ra = a.track(jumped);
+  const orb::TrackingResult rb = b.track(jumped);
+  ASSERT_TRUE(ra.relocalized);
+  EXPECT_EQ(ra.numInliers, rb.numInliers);
+  EXPECT_EQ((ra.tcw.matrix() - rb.tcw.matrix()).norm(), 0.0);
+}
+
+TEST(Relocalization, SwitchedOffTheTrackerDoesNotRelocalizeEvenWithAVocabulary) {
+  const PlaneSequence sequence;
+  orb::TrackerParams params = relocalizationParams();
+  params.relocalization = false;
+  orb::Tracker tracker(params);
+  for (int k = 0; k < kTracked; ++k) tracker.track(sequence.frame(k));
+  dropFrames(tracker, sequence, kTracked, 2);
+  EXPECT_FALSE(tracker.track(sequence.frameAt(100, kJump)).relocalized);
+}
+
+TEST(Relocalization, ATinyMapIsStillDroppedWhenTrackingIsLostForTooLong) {
+  // The original resets a lost tracker whose map is tiny; with relocalization only a map of more than 5 keyframes is
+  // kept for good.
+  const PlaneSequence sequence;
+  orb::TrackerParams params = relocalizationParams();
+  params.maxLostFrames = 2;
+  orb::Tracker tracker(params);
+  for (int k = 0; k < 4; ++k) tracker.track(sequence.frame(k));
+  ASSERT_LE(keyFrameCount(tracker), 5U);
+  const orb::Frame blank = sequence.blankFrame(4);
+  for (int k = 0; k < 4; ++k) tracker.track(blank);
+  EXPECT_EQ(tracker.state(), orb::TrackingState::notInitialized);
 }

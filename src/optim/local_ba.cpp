@@ -1,5 +1,6 @@
 #include "optim/local_ba.hpp"
 
+#include "optim/pose_block.hpp"
 #include "optim/pose_optimizer.hpp"
 
 #include <ceres/ceres.h>
@@ -23,27 +24,14 @@
 namespace orb::optim {
 namespace {
 
-// Pose parameter block: unit quaternion (Eigen order x, y, z, w) followed by the translation, world -> camera.
-constexpr int kPoseSize = 7;
-constexpr int kQuatSize = 4;
 constexpr int kPointSize = 3;
 constexpr double kMinDepth = 1e-9;
-using PoseBlock = std::array<double, kPoseSize>;
+using detail::fromBlock;
+using detail::kPoseSize;
+using detail::kQuatSize;
+using detail::PoseBlock;
+using detail::toBlock;
 using PointBlock = std::array<double, kPointSize>;
-
-PoseBlock toBlock(const Sophus::SE3d& tcw) {
-  PoseBlock block{};
-  Eigen::Map<Eigen::Quaterniond>(block.data()).coeffs() = tcw.unit_quaternion().coeffs();
-  Eigen::Map<Eigen::Vector3d>(std::next(block.data(), kQuatSize)) = tcw.translation();
-  return block;
-}
-
-Sophus::SE3d fromBlock(const PoseBlock& block) {
-  Eigen::Quaterniond rotation;
-  rotation.coeffs() = Eigen::Map<const Eigen::Vector4d>(block.data());
-  rotation.normalize();
-  return {rotation, Eigen::Map<const Eigen::Vector3d>(std::next(block.data(), kQuatSize))};
-}
 
 // sqrt(invSigma2) * (measurement - projection). Fails (returns false) for points at or behind the camera plane; Ceres
 // treats that as an invalid step.
@@ -142,7 +130,7 @@ class Solver final {
   LocalBaResult run() {
     // Round 1: everything that can be projected, Huber loss. Round 2: the inliers of round 1, plain least squares.
     classify(/*startState=*/true);
-    if (optimize(/*robust=*/true, params.iterationsRobust)) {
+    if (optimize(params.robustFirstRound, params.iterationsRobust)) {
       classify(/*startState=*/false);
       optimize(/*robust=*/false, params.iterationsFinal);
     }
@@ -174,6 +162,9 @@ class Solver final {
 
   // Runs Ceres on the active observations. Returns false if the stop token fired.
   bool optimize(bool robust, int maxIterations) {
+    if (maxIterations <= 0) {
+      return !callback.wasStopped();
+    }
     ceres::Problem::Options problemOptions;
     problemOptions.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
     problemOptions.manifold_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
@@ -222,6 +213,10 @@ class Solver final {
 
     ceres::Solver::Options options;
     options.linear_solver_type = ceres::DENSE_SCHUR;
+    if (params.sparseSchur && ceres::IsSparseLinearAlgebraLibraryTypeAvailable(ceres::EIGEN_SPARSE)) {
+      options.linear_solver_type = ceres::SPARSE_SCHUR;
+      options.sparse_linear_algebra_library_type = ceres::EIGEN_SPARSE;
+    }
     options.linear_solver_ordering = ordering;
     options.max_num_iterations = maxIterations;
     options.num_threads = params.numThreads;

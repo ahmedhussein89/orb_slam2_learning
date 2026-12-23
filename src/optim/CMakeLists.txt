@@ -1,8 +1,11 @@
-# orb_slam2_optim: hand-written optimizers as pure functions over plain structs (motion-only BA, local BA with Ceres;
-# essential graph and global BA later). Must NOT depend on map: kernels take plain arrays (docs/architecture.md).
+# orb_slam2_optim: hand-written optimizers as pure functions over plain structs (motion-only BA, local and global BA,
+# essential graph with Ceres). Must NOT depend on map: kernels take plain arrays (docs/architecture.md).
 add_library(orb_slam2_optim STATIC
+  essential_graph.cpp
+  global_ba.cpp
   local_ba.cpp
   pose_optimizer.cpp
+  relative_pose.cpp
 )
 add_library(orb_slam2::optim ALIAS orb_slam2_optim)
 target_include_directories(orb_slam2_optim PUBLIC ${PROJECT_SOURCE_DIR}/src)

@@ -42,6 +42,9 @@ struct ProjectionTarget final {
   std::span<const float> scaleFactors;  ///< scaleFactor^level of the extractor (`Frame::scaleFactors`).
   StereoCamera camera;
   Sophus::SE3d tcw;  ///< World -> camera pose to project with (a prediction, in tracking).
+  /// Optional: one flag per keypoint, non-zero = not a candidate (already taken by a match found earlier, as the loop
+  /// closing projection of the original skips taken keypoints while it searches). Empty = all keypoints are candidates.
+  std::span<const std::uint8_t> excluded = {};
 };
 
 /// Settings of `searchByProjection`. Defaults are the original ORB-SLAM2 values for the motion model search.

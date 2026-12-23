@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,8 @@ struct Setup final {
   orb::StereoCamera stereoCamera;           ///< Rectified camera.
   orb::FrameParams frameParams;
   orb::OrbExtractor extractor;
-  cv::Size expectedSize;    ///< Size of the rectified images.
+  cv::Size expectedSize;                              ///< Size of the rectified images.
+  std::shared_ptr<const orb::Vocabulary> vocabulary;  ///< --vocab, or null.
   std::size_t nFrames = 0;  ///< Number of frames to process (`pairs.size()` limited by `Options::maxFrames`).
 };
 
@@ -42,10 +44,12 @@ struct Setup final {
 /// Everything the frame loop needs and keeps: load, rectify, (build a frame, track), optionally hand the result to the
 /// window. The same `processFrame` serves the plain loop and the worker thread of --show, so the output is the same.
 class Pipeline final {
-  static TrackerParams trackerParams(const Options& options) {
+  static TrackerParams trackerParams(const Options& options, const Setup& loaded) {
     TrackerParams params;
+    params.vocabulary = loaded.vocabulary;
     params.localBa = options.localBa;
     params.localMapping = options.localMapping;
+    params.loopClosing = options.loopClosing;
     return params;
   }
 
@@ -58,7 +62,7 @@ class Pipeline final {
   /// @param loaded Result of `loadSetup`.
   /// @param showSession The window, or null.
   Pipeline(const Options& options, const Setup& loaded, ShowSession* showSession)
-      : opts(options), setup(loaded), show(showSession), tracker(trackerParams(options)) {}
+      : opts(options), setup(loaded), show(showSession), tracker(trackerParams(options, loaded)) {}
 
   /// Handles frame `frameIndex`. The error is the message to log; the caller stops the loop on it.
   /// @pre Frames are processed in order, from one thread at a time.
@@ -90,10 +94,20 @@ class Pipeline final {
   // Tracking (--track): one tracker for the whole sequence; poses are collected and written at the end.
   Tracker tracker;
   std::vector<TimedPose> trajectory;
+  /// One entry per tracked frame: where it sat relative to its reference keyframe (--loop-closing rebuilds the
+  /// trajectory from the final keyframe poses).
+  struct TrackedFrame final {
+    std::int64_t timestampNs = 0;
+    KeyFrameId reference;
+    Sophus::SE3d tcr;
+  };
+  std::vector<TrackedFrame> tracked;
+  std::size_t nLoops = 0;
   std::vector<SessionRecord> session;  // one record per tracked frame, written by finish()
   std::size_t nLost = 0;
-  double buildMs = 0.0;  // buildFrame: features + stereo matching
-  double trackMs = 0.0;  // Tracker::track only
+  std::size_t nRelocalized = 0;  // frames whose pose came from relocalization
+  double buildMs = 0.0;          // buildFrame: features + stereo matching
+  double trackMs = 0.0;          // Tracker::track only
 };
 
 /// No window: the plain single-thread loop, nothing is handed to another thread. Returns false after a fatal error

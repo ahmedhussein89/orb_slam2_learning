@@ -3,11 +3,14 @@
 #include "mapping/local_mapping.hpp"
 #include "tracking/motion_model.hpp"
 
+#include <opencv2/calib3d.hpp>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cassert>
 #include <map>
+#include <span>
+#include <tuple>
 #include <utility>
 
 namespace orb {
@@ -407,6 +410,221 @@ LocalMapResult trackLocalMap(const Frame& frame, const TrackAttempt& attempt, co
   return result;
 }
 
+std::vector<RelocalizationCandidate> relocalizationCandidates(const Map& map, const BowVector& bow,
+                                                              const CandidateParams& params) {
+  std::vector<RelocalizationCandidate> out;
+  for (const KeyFrameId id : map.keyFrameDatabase().detectRelocalizationCandidates(map, bow, params)) {
+    const KeyFrame* keyFrame = map.keyFrame(id);
+    if (keyFrame == nullptr) {
+      continue;
+    }
+    RelocalizationCandidate candidate;
+    candidate.keyFrame = id;
+    candidate.keypoints = keyFrame->keypoints;
+    candidate.descriptors = keyFrame->descriptors.clone();
+    candidate.features = keyFrame->bowFeatures;
+    candidate.hasPoint.assign(keyFrame->keypoints.size(), 0);
+    candidate.pointOfKeypoint.assign(keyFrame->keypoints.size(), -1);
+    for (std::size_t i = 0; i < keyFrame->points.size(); ++i) {
+      const MapPoint* point = map.mapPoint(keyFrame->points[i]);
+      if (point == nullptr) {
+        continue;
+      }
+      candidate.hasPoint[i] = 1;
+      candidate.pointOfKeypoint[i] = static_cast<std::int32_t>(candidate.points.size());
+      candidate.points.positions.push_back(point->positionW);
+      appendDescriptor(candidate.points, point->descriptor.data());
+      candidate.points.levels.push_back(keyFrame->keypoints[i].octave);
+      candidate.points.angles.push_back(keyFrame->keypoints[i].angle);
+      candidate.points.ids.push_back(keyFrame->points[i]);
+      candidate.maxDistances.push_back(point->maxDistance);
+    }
+    out.push_back(std::move(candidate));
+  }
+  return out;
+}
+
+namespace {
+
+/// A frame keypoint matched to point `point` (index into `RelocalizationCandidate::points`).
+struct PointMatch final {
+  std::uint32_t keypoint = 0;
+  std::uint32_t point = 0;
+};
+
+/// Pose optimization of `matches`: returns the refined pose and keeps the inlier matches only.
+Sophus::SE3d refineMatches(const Frame& frame, const RelocalizationCandidate& candidate, const Sophus::SE3d& tcw,
+                           std::vector<PointMatch>& matches, const TrackerParams& params) {
+  std::vector<optim::PoseObservation> observations;
+  observations.reserve(matches.size());
+  for (const PointMatch& match : matches) {
+    observations.push_back(poseObservation(frame, match.keypoint, candidate.points.positions[match.point]));
+  }
+  const optim::PoseResult result = optim::optimizePose(tcw, observations, toPinhole(frame.camera), params.optimizer);
+  std::vector<PointMatch> kept;
+  for (std::size_t i = 0; i < matches.size(); ++i) {
+    if (result.isInlier[i]) {
+      kept.push_back(matches[i]);
+    }
+  }
+  matches = std::move(kept);
+  return result.tcw;
+}
+
+/// Guided search: projects the candidate's points that are not in `matches` with `tcw` and adds the matches whose
+/// keypoint is still free. The window radius and the descriptor limit are those of the call.
+void addGuidedMatches(const Frame& frame, const RelocalizationCandidate& candidate, const Sophus::SE3d& tcw,
+                      float radius, int maxDescriptorDistance, const TrackerParams& params,
+                      std::vector<PointMatch>& matches) {
+  std::vector<bool> pointTaken(candidate.points.size(), false);
+  std::vector<bool> keypointTaken(frame.keypoints.size(), false);
+  for (const PointMatch& match : matches) {
+    pointTaken[match.point] = true;
+    keypointTaken[match.keypoint] = true;
+  }
+  SearchPoints rest;
+  std::vector<std::uint32_t> restIndex;  // `rest` entry -> index in `candidate.points`
+  const Eigen::Vector3d center = tcw.inverse().translation();
+  for (std::size_t i = 0; i < candidate.points.size(); ++i) {
+    if (pointTaken[i]) {
+      continue;
+    }
+    const Eigen::Vector3d& position = candidate.points.positions[i];
+    rest.positions.push_back(position);
+    rest.descriptors.insert(rest.descriptors.end(),
+                            candidate.points.descriptors.begin() + static_cast<long>(i * kDescriptorBytes),
+                            candidate.points.descriptors.begin() + static_cast<long>((i + 1) * kDescriptorBytes));
+    rest.levels.push_back(predictOctave(candidate.maxDistances[i], (position - center).norm(), frame.scaleFactors));
+    rest.angles.push_back(candidate.points.angles[i]);
+    restIndex.push_back(static_cast<std::uint32_t>(i));
+  }
+  if (rest.empty()) {
+    return;
+  }
+  ProjectionMatchParams matcher = params.matcher;
+  matcher.radius = radius;
+  matcher.maxDescriptorDistance = maxDescriptorDistance;
+  for (const ProjectionMatch& match : searchPoints(rest, frame, tcw, matcher)) {
+    if (!keypointTaken[match.keypoint]) {
+      matches.push_back({.keypoint = match.keypoint, .point = restIndex[match.candidate]});
+    }
+  }
+}
+
+/// Relocalization against one candidate; success if the final pose keeps `minInliers` matches.
+bool relocalizeAgainst(const Frame& frame, const Vocabulary::Transformed& frameBow,
+                       const RelocalizationCandidate& candidate, const TrackerParams& params, Sophus::SE3d& tcwOut,
+                       std::vector<PointMatch>& matchesOut) {
+  const RelocalizationParams& reloc = params.relocalizer;
+
+  // 1. Bag-of-words matches between the keyframe's map points and the frame's keypoints.
+  const BowMatchSide keyFrameSide{
+      .keypoints = candidate.keypoints,
+      .descriptors = {candidate.descriptors.ptr<std::uint8_t>(), candidate.keypoints.size() * kDescriptorBytes},
+      .features = candidate.features,
+      .valid = candidate.hasPoint};
+  const BowMatchSide frameSide{
+      .keypoints = frame.keypoints,
+      .descriptors = {frame.descriptors.ptr<std::uint8_t>(), frame.keypoints.size() * kDescriptorBytes},
+      .features = frameBow.features,
+      .valid = {}};
+  std::vector<PointMatch> matches;
+  for (const BowMatch& match : searchByBoW(keyFrameSide, frameSide, reloc.bow)) {
+    matches.push_back(
+        {.keypoint = match.second, .point = static_cast<std::uint32_t>(candidate.pointOfKeypoint[match.first])});
+  }
+  if (matches.size() < static_cast<std::size_t>(reloc.minBowMatches)) {
+    return false;
+  }
+
+  // 2. Pose from 3D-2D matches, robust to the wrong ones.
+  std::vector<cv::Point3d> objectPoints;
+  std::vector<cv::Point2d> imagePoints;
+  for (const PointMatch& match : matches) {
+    const Eigen::Vector3d& position = candidate.points.positions[match.point];
+    objectPoints.emplace_back(position.x(), position.y(), position.z());
+    imagePoints.emplace_back(frame.keypoints[match.keypoint].pt);
+  }
+  const cv::Matx33d intrinsics(frame.camera.fx, 0.0, frame.camera.cx, 0.0, frame.camera.fy, frame.camera.cy, 0.0, 0.0,
+                               1.0);
+  cv::Mat rvec;
+  cv::Mat tvec;
+  std::vector<int> pnpInliers;
+  if (!cv::solvePnPRansac(objectPoints, imagePoints, intrinsics, cv::noArray(), rvec, tvec, false,
+                          reloc.ransacIterations, reloc.ransacReprojectionError, reloc.ransacConfidence, pnpInliers,
+                          cv::SOLVEPNP_AP3P) ||
+      pnpInliers.size() < static_cast<std::size_t>(reloc.minPnpInliers)) {
+    return false;
+  }
+  cv::Matx33d rotation;
+  cv::Rodrigues(rvec, rotation);
+  Eigen::Matrix3d rotationEigen;
+  for (int row = 0; row < 3; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      rotationEigen(row, col) = rotation(row, col);
+    }
+  }
+  Sophus::SE3d tcw(Eigen::Quaterniond(rotationEigen).normalized(),
+                   Eigen::Vector3d(tvec.at<double>(0), tvec.at<double>(1), tvec.at<double>(2)));
+
+  // 3. Keep the PnP inliers, refine the pose.
+  std::vector<PointMatch> good;
+  for (const int index : pnpInliers) {
+    good.push_back(matches[static_cast<std::size_t>(index)]);
+  }
+  tcw = refineMatches(frame, candidate, tcw, good, params);
+  if (good.size() < static_cast<std::size_t>(reloc.minPnpInliers)) {
+    return false;
+  }
+
+  // 4. Guided search for more matches (the original does this only while the inliers are below the limit).
+  if (good.size() < static_cast<std::size_t>(reloc.minInliers)) {
+    addGuidedMatches(frame, candidate, tcw, reloc.guidedRadius, reloc.guidedDescriptorDistance, params, good);
+    if (good.size() >= static_cast<std::size_t>(reloc.minInliers)) {
+      tcw = refineMatches(frame, candidate, tcw, good, params);
+      if (good.size() > static_cast<std::size_t>(reloc.narrowSearchMinInliers) &&
+          good.size() < static_cast<std::size_t>(reloc.minInliers)) {
+        addGuidedMatches(frame, candidate, tcw, reloc.narrowRadius, reloc.narrowDescriptorDistance, params, good);
+        tcw = refineMatches(frame, candidate, tcw, good, params);
+      }
+    }
+  }
+  if (good.size() < static_cast<std::size_t>(reloc.minInliers)) {
+    return false;
+  }
+  tcwOut = tcw;
+  matchesOut = std::move(good);
+  return true;
+}
+
+}  // namespace
+
+RelocalizationResult relocalize(const Frame& frame, const Vocabulary::Transformed& frameBow,
+                                std::span<const RelocalizationCandidate> candidates, const TrackerParams& params) {
+  RelocalizationResult result;
+  if (frame.keypoints.empty() || frame.uRight.size() != frame.keypoints.size() || !frame.descriptors.isContinuous()) {
+    return result;
+  }
+  for (const RelocalizationCandidate& candidate : candidates) {
+    Sophus::SE3d tcw;
+    std::vector<PointMatch> matches;
+    if (!relocalizeAgainst(frame, frameBow, candidate, params, tcw, matches)) {
+      continue;
+    }
+    result.attempt.success = true;
+    result.attempt.tcw = tcw;
+    result.attempt.numMatches = static_cast<int>(matches.size());
+    result.attempt.numInliers = static_cast<int>(matches.size());
+    for (const PointMatch& match : matches) {
+      result.attempt.inliers.push_back({.candidate = match.point, .keypoint = match.keypoint, .distance = 0});
+    }
+    result.points = candidate.points;
+    result.keyFrame = candidate.keyFrame;
+    return result;
+  }
+  return result;
+}
+
 KeyFrameId initializeMap(Map& map, const Frame& frame, const Sophus::SE3d& tcw, const TrackerParams& params) {
   const auto withDepth = std::ranges::count_if(frame.depth, [](float depth) { return depth > 0.0F; });
   if (withDepth < params.minInitPoints) {
@@ -473,8 +691,12 @@ TrackingResult Tracker::initialize(const Frame& frame) {
   // Starts at the last good pose: identity for the very first frame, the pose where we got lost after a reset.
   TrackingResult result;
   result.tcw = lastTcw;
+  auto bow = transformFrame(frame);
   auto [keyFrame, points] = sharedMap.write([&](Map& map) {
     const KeyFrameId keyFrameId = initializeMap(map, frame, lastTcw, settings);
+    if (bow) {
+      map.setKeyFrameBow(keyFrameId, std::move(bow->bow), std::move(bow->features));
+    }
     const KeyFrame* created = map.keyFrame(keyFrameId);
     return std::pair{keyFrameId, created != nullptr ? created->points : std::vector<MapPointId>{}};
   });
@@ -486,6 +708,7 @@ TrackingResult Tracker::initialize(const Frame& frame) {
     lastFrame = frame;
     lastFramePoints = std::move(points);
     result.keyFrameInserted = true;
+    result.referenceKeyFrame = keyFrame;
   }
   result.state = trackerState;
   return result;
@@ -494,7 +717,8 @@ TrackingResult Tracker::initialize(const Frame& frame) {
 TrackingResult Tracker::trackExisting(const Frame& frame) {
   const bool wasOk = TrackingState::ok == trackerState;
 
-  // Read: the last frame's points. Compute: motion model, else the wide search around the last pose.
+  // Read: the last frame's points. Compute: motion model, else the wide search around the last pose, else (with a
+  // vocabulary) relocalization against the map.
   const SearchPoints lastPoints = sharedMap.read([&](const Map& map) {
     return lastFrameSearchPoints(map, lastFrame, lastTcw, lastFramePoints, settings.minNewPoints);
   });
@@ -505,6 +729,18 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
   if (!attempt.success) {
     attempt = trackWithLastPose(lastPoints, frame, lastTcw, settings);
   }
+  RelocalizationResult relocalization;
+  if (!attempt.success && canRelocalize()) {
+    relocalization = relocalizeFrame(frame);
+    if (relocalization.attempt.success) {
+      attempt = std::move(relocalization.attempt);
+      referenceKeyFrame = relocalization.keyFrame;
+      spdlog::debug("frame {}: relocalized against keyframe {} ({} inliers)", frameSerial, referenceKeyFrame.index,
+                    attempt.numInliers);
+    }
+  }
+  const bool relocalized = relocalization.keyFrame.valid() && attempt.success;
+  const SearchPoints& attemptPoints = relocalized ? relocalization.points : lastPoints;
 
   // Read: the local map around the pose found. Compute: match it and optimize again.
   LocalMap localMap;
@@ -512,11 +748,11 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
   if (attempt.success) {
     std::vector<MapPointId> matched(frame.keypoints.size());
     for (const ProjectionMatch& match : attempt.inliers) {
-      matched[match.keypoint] = lastPoints.ids[match.candidate];
+      matched[match.keypoint] = attemptPoints.ids[match.candidate];
     }
     localMap = sharedMap.read(
         [&](const Map& map) { return buildLocalMap(map, frame, attempt.tcw, matched, referenceKeyFrame, settings); });
-    local = trackLocalMap(frame, attempt, lastPoints, localMap.points, settings);
+    local = trackLocalMap(frame, attempt, attemptPoints, localMap.points, settings);
   }
 
   if (local.success) {
@@ -533,20 +769,39 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
     lostFrames = 0;
     const int numMatches = local.numMatches;
     const int numInliers = local.numInliers;
+    loopClosedOnFrame = false;
     const bool inserted = acceptFrame(frame, local.tcw, std::move(local.points), localMap, numInliers);
+    // Pose relative to the reference keyframe: a keyframe is its own reference (identity, whatever local mapping or a
+    // loop did to its pose since); another frame is placed by the reference's pose now.
+    Sophus::SE3d relative;
+    if (!inserted) {
+      relative = sharedMap.read([&](const Map& map) {
+        const KeyFrame* reference = map.keyFrame(referenceKeyFrame);
+        return reference != nullptr ? lastTcw * reference->tcw.inverse() : Sophus::SE3d();
+      });
+    }
     return {.state = TrackingState::ok,
             .tcw = lastTcw,
             .numMatches = numMatches,
             .numInliers = numInliers,
-            .keyFrameInserted = inserted};
+            .keyFrameInserted = inserted,
+            .relocalized = relocalized,
+            .loopClosed = loopClosedOnFrame,
+            .referenceKeyFrame = referenceKeyFrame,
+            .tcr = relative};
   }
 
   trackerState = TrackingState::lost;
   hasVelocity = false;
   ++lostFrames;
-  if (lostFrames > settings.maxLostFrames) {
+  // With relocalization the map is worth keeping: it is dropped only while it is tiny (the original's rule).
+  const bool keepMap = canRelocalize() && sharedMap.read([](const Map& map) {
+    return map.keyFrames().size() > detail::kKeepMapKeyFrames;
+  });
+  if (lostFrames > settings.maxLostFrames && !keepMap) {
     spdlog::warn("frame {}: lost for {} frames, dropping the map", frameSerial, lostFrames);
     sharedMap.write([](Map& map) { map.clear(); });
+    loopCloser = LoopClosing(settings.loopClosingParams);  // its keyframe IDs are stale now
     referenceKeyFrame = {};
     lastFramePoints.clear();
     trackerState = TrackingState::notInitialized;
@@ -557,6 +812,25 @@ TrackingResult Tracker::trackExisting(const Frame& frame) {
           .tcw = lastTcw,
           .numMatches = reachedLocalMap ? local.numMatches : attempt.numMatches,
           .numInliers = reachedLocalMap ? local.numInliers : attempt.numInliers};
+}
+
+std::optional<Vocabulary::Transformed> Tracker::transformFrame(const Frame& frame) const {
+  if (!settings.vocabulary || frame.keypoints.empty() || !frame.descriptors.isContinuous()) {
+    return std::nullopt;
+  }
+  const std::span<const std::uint8_t> bytes(frame.descriptors.ptr<std::uint8_t>(),
+                                            frame.keypoints.size() * kDescriptorBytes);
+  return settings.vocabulary->transform(bytes);
+}
+
+RelocalizationResult Tracker::relocalizeFrame(const Frame& frame) const {
+  const auto bow = transformFrame(frame);
+  if (!bow) {
+    return {};
+  }
+  const std::vector<RelocalizationCandidate> candidates = sharedMap.read(
+      [&](const Map& map) { return relocalizationCandidates(map, bow->bow, settings.relocalizer.candidates); });
+  return relocalize(frame, *bow, candidates, settings);
 }
 
 void Tracker::runLocalMapping(KeyFrameId keyFrame) {
@@ -573,6 +847,43 @@ void Tracker::runLocalMapping(KeyFrameId keyFrame) {
     params.ba = settings.localMappingParams.ba;
     processKeyFrame(sharedMap, keyFrame, params);
   }
+}
+
+bool Tracker::runLoopClosing(KeyFrameId keyFrame) {
+  if (!settings.loopClosing || !settings.localMapping || settings.vocabulary == nullptr) {
+    return false;
+  }
+  const LoopClosingStats stats = loopCloser.processKeyFrame(sharedMap, keyFrame);
+  if (stats.candidates > 0) {
+    spdlog::debug("loop closing: {} candidates, {} consistent, {} with enough matches, Sim3 inliers {}, matches {}",
+                  stats.candidates, stats.consistent, stats.withMatches, stats.sim3Inliers, stats.totalMatches);
+  }
+  if (!stats.closed) {
+    return false;
+  }
+  const auto [currentSerial, loopSerial] = sharedMap.read([&](const Map& map) {
+    const KeyFrame* current = map.keyFrame(keyFrame);
+    const KeyFrame* loop = map.keyFrame(stats.loopKeyFrame);
+    return std::pair<std::uint64_t, std::uint64_t>{current != nullptr ? current->serial : 0,
+                                                   loop != nullptr ? loop->serial : 0};
+  });
+  spdlog::info(
+      "frame {}: loop closed: keyframe {} matches keyframe {} ({} Sim3 inliers, {} matches, camera moved {:.3f} m), {} "
+      "points corrected, {} merged, essential graph cost {:.4g} -> {:.4g}, global BA {}",
+      frameSerial, currentSerial, loopSerial, stats.sim3Inliers, stats.totalMatches, stats.correctionDistance,
+      stats.pointsCorrected, stats.pointsFused, stats.essentialGraphCost0, stats.essentialGraphCost1,
+      stats.globalBaRan);
+  const auto times = sharedMap.read([&](const Map& map) {
+    const KeyFrame* current = map.keyFrame(keyFrame);
+    const KeyFrame* loop = map.keyFrame(stats.loopKeyFrame);
+    return std::pair<std::int64_t, std::int64_t>{current != nullptr ? current->timestampNs : 0,
+                                                 loop != nullptr ? loop->timestampNs : 0};
+  });
+  const Eigen::Vector3d before = stats.tcwBefore.inverse().translation();
+  const Eigen::Vector3d sim3 = stats.tcwSim3.inverse().translation();
+  spdlog::debug("loop closing: current t={} loop t={} center before {:.3f} {:.3f} {:.3f} sim3 {:.3f} {:.3f} {:.3f}",
+                times.first, times.second, before.x(), before.y(), before.z(), sim3.x(), sim3.y(), sim3.z());
+  return true;
 }
 
 void Tracker::recordSearchCounts(const LocalMapResult& local) {
@@ -608,14 +919,27 @@ bool Tracker::acceptFrame(const Frame& frame, const Sophus::SE3d& tcw, std::vect
   }
   const bool insert = needNewKeyFrame(input, settings.keyFrame);
   if (insert) {
+    auto bow = transformFrame(frame);
     auto [keyFrame, keyFramePoints] = sharedMap.write([&](Map& map) {
       const KeyFrameId keyFrameId = insertKeyFrame(map, frame, tcw, points, settings);
+      if (bow) {
+        map.setKeyFrameBow(keyFrameId, std::move(bow->bow), std::move(bow->features));
+      }
       const KeyFrame* created = map.keyFrame(keyFrameId);
       return std::pair{keyFrameId, created != nullptr ? created->points : std::vector<MapPointId>{}};
     });
     referenceKeyFrame = keyFrame;
     points = std::move(keyFramePoints);
     runLocalMapping(keyFrame);  // erased points leave stale IDs in `points`; every reader skips those
+    if (runLoopClosing(keyFrame)) {
+      // The map moved: the frame is the keyframe, so its pose and points are the keyframe's now. The velocity is a
+      // relative motion and stays valid.
+      loopClosedOnFrame = true;
+      std::tie(lastTcw, points) = sharedMap.read([&](const Map& map) {
+        const KeyFrame* created = map.keyFrame(keyFrame);
+        return created != nullptr ? std::pair{created->tcw, created->points} : std::pair{lastTcw, points};
+      });
+    }
   }
   lastFrame = frame;
   lastFramePoints = std::move(points);

@@ -130,6 +130,46 @@ TEST(MapSearchCounts, StartAtOneAndAdd) {
   EXPECT_FALSE(scene.map.addPointSearchCounts(point, 1, 1));
 }
 
+// A keyframe that is erased leaves its pose relative to its best neighbor: a pose given relative to it (a frame that
+// was tracked against it) still resolves to the world through the neighbor.
+TEST(MapEraseKeyFrame, ErasedReferenceResolvesThroughTheNeighbor) {
+  Scene scene;
+  const KeyFrameId first = scene.add();
+  const KeyFrameId middle = scene.add();
+  const KeyFrameId last = scene.add();
+  scene.createShared(first, {middle});
+  scene.createShared(middle, {last}, kShared + 5);  // the stronger neighbor of `middle` is `last`
+  scene.updateAllCovisibility();
+  const KeyFrame* middleFrame = scene.map.keyFrame(middle);
+  ASSERT_NE(middleFrame, nullptr);
+  const Sophus::SE3d tcwMiddle = middleFrame != nullptr ? middleFrame->tcw : Sophus::SE3d();
+  const Sophus::SE3d relative(Sophus::SO3d::exp(Eigen::Vector3d(0.0, 0.1, 0.0)), Eigen::Vector3d(0.02, 0.0, 0.01));
+
+  const auto alive = scene.map.resolveReference(middle);
+  ASSERT_TRUE(alive.has_value());
+  EXPECT_EQ(alive->alive, middle);
+
+  ASSERT_TRUE(scene.map.eraseKeyFrame(middle));
+  const auto resolved = scene.map.resolveReference(middle);
+  ASSERT_TRUE(resolved.has_value());
+  EXPECT_EQ(resolved->alive, last);
+  // The neighbor moves (as in a loop correction): the frame follows it.
+  const Sophus::SE3d shift(Sophus::SO3d(), Eigen::Vector3d(0.3, -0.2, 0.1));
+  const KeyFrame* lastFrame = scene.map.keyFrame(last);
+  ASSERT_NE(lastFrame, nullptr);
+  ASSERT_TRUE(scene.map.setKeyFramePose(last, (lastFrame != nullptr ? lastFrame->tcw : Sophus::SE3d()) * shift));
+  const Sophus::SE3d expected = relative * tcwMiddle * shift;  // tcwMiddle = tcp * tcwLast, so shifting last shifts it
+  lastFrame = scene.map.keyFrame(last);
+  ASSERT_NE(lastFrame, nullptr);
+  const Sophus::SE3d got = relative * resolved->trelative * (lastFrame != nullptr ? lastFrame->tcw : Sophus::SE3d());
+  EXPECT_LT((got * expected.inverse()).log().norm(), 1e-9);
+
+  // A chain that ends in a keyframe erased without any neighbor cannot be resolved.
+  ASSERT_TRUE(scene.map.eraseKeyFrame(last));
+  EXPECT_FALSE(scene.map.resolveReference(middle).has_value());
+  EXPECT_FALSE(scene.map.resolveReference(KeyFrameId{}).has_value());
+}
+
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): gtest macros inflate TestBody complexity
 TEST(MapEraseKeyFrame, UnlinksPointsAndEdges) {
   Scene scene;

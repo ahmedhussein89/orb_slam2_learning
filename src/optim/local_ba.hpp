@@ -56,6 +56,12 @@ struct LocalBaParams final {
   double huberDeltaStereo = std::sqrt(kChi2Stereo);
   double huberDeltaMono = std::sqrt(kChi2Mono);
   int numThreads = 1;  ///< Ceres threads. 1 keeps the result deterministic.
+  /// SPARSE_SCHUR instead of DENSE_SCHUR for the reduced camera system (global BA: hundreds of keyframes make the dense
+  /// reduced system too big). Falls back to DENSE_SCHUR if Ceres has no sparse library.
+  bool sparseSchur = false;
+  /// Huber loss in round 1 (default). Off: plain least squares on all observations (the original's global BA after a
+  /// loop, `bRobust = false`).
+  bool robustFirstRound = true;
 };
 
 struct LocalBaResult final {

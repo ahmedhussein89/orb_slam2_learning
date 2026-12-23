@@ -136,6 +136,16 @@ std::expected<Setup, std::string> loadSetup(const Options& opts) {
     return std::unexpected(std::move(created.error()));
   }
 
+  std::shared_ptr<const orb::Vocabulary> vocabulary;
+  if (!opts.vocabPath.empty()) {
+    auto loaded = orb::Vocabulary::load(opts.vocabPath);
+    if (!loaded) {
+      return std::unexpected(loaded.error().message);
+    }
+    spdlog::info("vocabulary: k={} L={}, {} words", loaded->branching(), loaded->levels(), loaded->wordCount());
+    vocabulary = std::make_shared<const orb::Vocabulary>(std::move(*loaded));
+  }
+
   const std::size_t nFrames = opts.maxFrames == 0 ? pairs->size() : std::min(opts.maxFrames, pairs->size());
   return Setup{
       .pairs = std::move(*pairs),
@@ -150,6 +160,7 @@ std::expected<Setup, std::string> loadSetup(const Options& opts) {
                                       .iniThFast = cfg.orb.ini_th_fast,
                                       .minThFast = cfg.orb.min_th_fast}),
       .expectedSize = expectedSize,
+      .vocabulary = std::move(vocabulary),
       .nFrames = nFrames,
   };
 }
@@ -163,9 +174,15 @@ std::expected<void, std::string> Pipeline::processFrame(std::size_t frameIndex) 
     return std::unexpected(stereoImages.error().message);
   }
 
-  const auto rectifiedImages = rectify(frameIndex, stereoPaths.timestamp_ns, *stereoImages);
+  auto rectifiedImages = rectify(frameIndex, stereoPaths.timestamp_ns, *stereoImages);
   if (!rectifiedImages) {
     return std::unexpected(rectifiedImages.error());
+  }
+
+  if (opts.dropCount > 0 && frameIndex >= opts.dropStart && frameIndex - opts.dropStart < opts.dropCount) {
+    // --drop-frames: the camera is "covered" for these frames (black images, no keypoints), not skipped.
+    rectifiedImages->left = cv::Mat::zeros(rectifiedImages->left.size(), CV_8UC1);
+    rectifiedImages->right = cv::Mat::zeros(rectifiedImages->right.size(), CV_8UC1);
   }
 
   const bool saveThisFrame = frameIndex % opts.saveEvery == 0;
@@ -202,8 +219,35 @@ std::expected<void, std::string> Pipeline::finish() const {
                trajectory.size(), processed, nLost, buildMs * perFrame, trackMs * perFrame);
   const auto [nKeyFrames, nPoints] =
       tracker.map().read([](const Map& map) { return std::pair{map.keyFrames().size(), map.mapPoints().size()}; });
+  if (!opts.vocabPath.empty()) {
+    spdlog::info("relocalized {} times", nRelocalized);
+  }
   spdlog::info("final map: {} keyframes, {} map points", nKeyFrames, nPoints);
-  if (const auto written = orb::write_tum_trajectory(opts.trajectoryPath, trajectory); !written) {
+  std::vector<TimedPose> finalTrajectory = trajectory;
+  if (opts.loopClosing) {
+    // Every frame follows its reference keyframe to the corrected map; a culled reference is replaced by the keyframe
+    // that took its place (the pose relative to it was stored at culling time). A frame without any survivor keeps its
+    // pose.
+    finalTrajectory = tracker.map().read([&](const Map& map) {
+      std::vector<TimedPose> poses = trajectory;
+      for (std::size_t i = 0; i < tracked.size() && i < poses.size(); ++i) {
+        const auto resolved = map.resolveReference(tracked[i].reference);
+        const KeyFrame* alive = resolved ? map.keyFrame(resolved->alive) : nullptr;
+        if (alive != nullptr) {
+          poses[i].pose = (tracked[i].tcr * resolved->trelative * alive->tcw).inverse();
+        }
+      }
+      return poses;
+    });
+    spdlog::info("loops closed: {}", nLoops);
+    auto onlinePath = opts.trajectoryPath;
+    onlinePath.replace_extension(".online.tum");
+    if (const auto written = orb::write_tum_trajectory(onlinePath, trajectory); !written) {
+      return std::unexpected(written.error().message);
+    }
+    spdlog::info("per-frame (uncorrected) trajectory written to {}", onlinePath.string());
+  }
+  if (const auto written = orb::write_tum_trajectory(opts.trajectoryPath, finalTrajectory); !written) {
     return std::unexpected(written.error().message);
   }
   if (!opts.sessionPath.empty()) {
@@ -268,9 +312,17 @@ void Pipeline::track(std::size_t frameIndex, std::int64_t timestampNs, const Fra
                      .keyFrameInserted = result.keyFrameInserted,
                      .buildMs = frameBuildMs,
                      .trackMs = frameTrackMs});
+  if (result.relocalized) {
+    ++nRelocalized;
+    spdlog::info("frame {} (t={}): relocalized", frameIndex, timestampNs);
+  }
   if (result.state == orb::TrackingState::ok) {
     // The trajectory is T_wc (camera center and orientation in the world), as evo expects.
     trajectory.push_back({.timestamp_ns = timestampNs, .pose = result.tcw.inverse()});
+    tracked.push_back({.timestampNs = timestampNs, .reference = result.referenceKeyFrame, .tcr = result.tcr});
+    if (result.loopClosed) {
+      ++nLoops;
+    }
     if (show != nullptr) {
       show->addEstimatedPose(timestampNs, trajectory.back().pose);
     }
