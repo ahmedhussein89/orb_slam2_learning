@@ -1,6 +1,7 @@
 #include "loop/loop_closing.hpp"
 
 #include "bow/vocabulary.hpp"
+#include "core/profiling.hpp"
 #include "loop/loop_adapters.hpp"
 #include "loop/loop_matching.hpp"
 #include "map/keyframe.hpp"
@@ -381,6 +382,7 @@ Correction planCorrection(const Map& map, KeyFrameId currentId, const Sophus::SE
 
 void LoopClosing::correct(SharedMap& map, KeyFrameId currentId, const Detection& detection, LoopClosingStats& stats,
                           std::stop_token stopToken) {
+  ORB_ZONE("loop correction");
   // 1. Plan the correction of the current keyframe's neighborhood.
   const Correction plan = map.read([&](const Map& view) { return planCorrection(view, currentId, detection.scw); });
   if (plan.connected.empty()) {  // the current keyframe is gone: nothing to correct
@@ -510,6 +512,7 @@ void LoopClosing::correct(SharedMap& map, KeyFrameId currentId, const Detection&
 }
 
 LoopClosingStats LoopClosing::processKeyFrame(SharedMap& map, KeyFrameId keyFrame, std::stop_token stopToken) {
+  ORB_ZONE("loop closing");
   LoopClosingStats stats;
   // The first keyframe of the map (the spanning tree root, no covisible keyframe) is never a loop query.
   const bool isRoot = map.read([&](const Map& view) {

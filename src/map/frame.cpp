@@ -1,5 +1,7 @@
 #include "map/frame.hpp"
 
+#include "core/profiling.hpp"
+
 #include <cassert>
 #include <cstddef>
 #include <iterator>
@@ -25,6 +27,7 @@ std::optional<Eigen::Vector3d> unprojectKeypoint(const Frame& frame, std::size_t
 
 Frame buildFrame(const cv::Mat& left, const cv::Mat& right, std::int64_t timestampNs, const StereoCamera& camera,
                  const OrbExtractor& extractor, const FrameParams& params) {
+  ORB_ZONE("buildFrame");
   assert(left.size() == right.size() && left.type() == CV_8UC1 && right.type() == CV_8UC1);
 
   Frame frame;

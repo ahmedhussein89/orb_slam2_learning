@@ -13,3 +13,8 @@ target_link_libraries(orb_slam2_core
   PUBLIC Eigen3::Eigen Sophus::Sophus
   PRIVATE opencv_core orb_slam2::warnings
 )
+# profiling.hpp: the Tracy zones exist only with ORB_ENABLE_PROFILING. PUBLIC, so every module that uses core gets them.
+if(ORB_ENABLE_PROFILING)
+  target_link_libraries(orb_slam2_core PUBLIC Tracy::TracyClient)
+  target_compile_definitions(orb_slam2_core PUBLIC ORB_ENABLE_PROFILING)
+endif()

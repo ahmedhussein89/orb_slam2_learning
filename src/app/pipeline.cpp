@@ -5,6 +5,7 @@
 #include "bow/vocabulary.hpp"
 #include "core/config.hpp"
 #include "core/playback_gate.hpp"
+#include "core/profiling.hpp"
 #include "features/orb_extractor.hpp"
 #include "io/depth_overlay.hpp"
 #include "io/euroc_loader.hpp"
@@ -188,6 +189,7 @@ std::expected<Setup, std::string> loadSetup(const Options& opts) {
 }
 
 std::expected<void, std::string> Pipeline::processFrame(std::size_t frameIndex) {
+  ORB_ZONE("processFrame");
   assert(frameIndex < setup.nFrames);
   const orb::StereoPairPaths& stereoPaths = setup.pairs.at(frameIndex);
 
@@ -226,6 +228,7 @@ std::expected<void, std::string> Pipeline::processFrame(std::size_t frameIndex) 
   if (show != nullptr) {
     show->publish(*stereoImages, *rectifiedImages, frameIndex, setup.nFrames, stereoPaths.timestamp_ns);
   }
+  ORB_FRAME_MARK;
   return {};
 }
 
@@ -285,6 +288,7 @@ std::expected<void, std::string> Pipeline::finish() const {
 
 std::expected<StereoImages, std::string> Pipeline::rectify(std::size_t frameIndex, std::int64_t timestampNs,
                                                            const StereoImages& images) {
+  ORB_ZONE("rectify");
   const auto start = std::chrono::steady_clock::now();
   auto rectified = setup.rectifier.rectify(images);
   const double elapsed = elapsedMs(start);

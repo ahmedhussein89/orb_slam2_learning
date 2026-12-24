@@ -2,6 +2,7 @@
 
 #include "bow/vocabulary.hpp"
 #include "core/bow_types.hpp"
+#include "core/profiling.hpp"
 #include "core/stereo_camera.hpp"
 #include "features/bow_matching.hpp"
 #include "features/brief_pattern.hpp"
@@ -423,6 +424,7 @@ void addFrustumPoints(const Map& map, const Frame& frame, const Sophus::SE3d& tc
 LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& tcw,
                        std::span<const MapPointId> framePoints, KeyFrameId fallbackReference,
                        const TrackerParams& params) {
+  ORB_ZONE("buildLocalMap");
   LocalMap local;
   const std::map<KeyFrameId, int> votes = countKeyFrameVotes(map, framePoints, fallbackReference);
   if (votes.empty()) {
@@ -437,6 +439,7 @@ LocalMap buildLocalMap(const Map& map, const Frame& frame, const Sophus::SE3d& t
 
 LocalMapResult trackLocalMap(const Frame& frame, const TrackAttempt& attempt, const SearchPoints& attemptPoints,
                              const SearchPoints& localPoints, const TrackerParams& params) {
+  ORB_ZONE("trackLocalMap");
   LocalMapResult result;
   result.tcw = attempt.tcw;
   if (frame.uRight.size() != frame.keypoints.size()) {
@@ -789,6 +792,7 @@ void Tracker::finish() const {
 std::uint64_t Tracker::processedKeyFrames() const { return mapper ? mapper->processed() : 0; }
 
 TrackingResult Tracker::track(const Frame& frame) {
+  ORB_ZONE("Tracker::track");
   ++frameSerial;
   const TrackingResult result =
       (TrackingState::notInitialized == trackerState) ? initialize(frame) : trackExisting(frame);

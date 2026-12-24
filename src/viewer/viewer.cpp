@@ -1,5 +1,6 @@
 #include "viewer/viewer.hpp"
 
+#include "core/profiling.hpp"
 #include "viewer/legend.hpp"
 #include "viewer/panels.hpp"
 #include "viewer/plot_stats.hpp"
@@ -846,6 +847,7 @@ void runWindow(glviz::Window& window, glviz::Texture& before, glviz::Texture& af
                                         : !gate.state().playing &&
                                               frames.version() == (current ? current->version : 0) && !firstFrame;
     if (!window.beginFrame(idle)) break;
+    ORB_ZONE("viewer: draw");
     firstFrame = false;
     bool quit = false;
     scaler.update(controls);

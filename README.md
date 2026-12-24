@@ -27,7 +27,7 @@ On Windows run these from an **x64 Native Tools / Developer PowerShell for VS** 
 
 All presets turn on warnings-as-errors, tests and benchmarks. Put local overrides in `CMakeUserPresets.json` (git-ignored).
 
-Optional vcpkg features: `viewer`, `profiling` (pass them with `-DVCPKG_MANIFEST_FEATURES=tests;benchmarks;viewer`).
+Optional vcpkg features: `viewer`, `profiling` (pass them with `-DVCPKG_MANIFEST_FEATURES=tests;benchmarks;viewer`). Each also needs its CMake option: `-DORB_BUILD_VIEWER=ON`, `-DORB_ENABLE_PROFILING=ON` (Tracy zones, `src/core/profiling.hpp`).
 
 Code coverage (Linux): `tools/coverage.sh gcc` or `tools/coverage.sh clang` configures, builds and runs the tests with the coverage preset, then writes the report to `build/<preset>/coverage/`. GCC needs `gcovr`; Clang needs `llvm-profdata` and `llvm-cov`.
 

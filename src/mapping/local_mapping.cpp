@@ -1,5 +1,6 @@
 #include "mapping/local_mapping.hpp"
 
+#include "core/profiling.hpp"
 #include "map/keyframe.hpp"
 #include "map/map.hpp"
 #include "mapping/culling.hpp"
@@ -37,6 +38,7 @@ void checkInvariants([[maybe_unused]] const Map& map) { assert(map.invariantViol
 
 /// Stage 3: new points by triangulation with the covisible neighbors. Returns the number of created points.
 int triangulateStage(SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams& params) {
+  ORB_ZONE("triangulate");
   const MapExtract detached = map.read([&](const Map& view) {
     std::vector<KeyFrameId> needed = view.bestCovisibleKeyFrames(keyFrame, params.triangulation.numNeighbors);
     needed.push_back(keyFrame);
@@ -60,6 +62,7 @@ int triangulateStage(SharedMap& map, KeyFrameId keyFrame, const LocalMappingPara
 
 /// Stage 4: fusion of duplicate points with the neighbors (SearchInNeighbors).
 FusionStats fuseStage(SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams& params) {
+  ORB_ZONE("fuse");
   const MapExtract detached =
       map.read([&](const Map& view) { return view.extract(fusionNeighborhood(view, keyFrame, params.fusion)); });
   FusionPlan plan = searchInNeighbors(detached.map, detached.copyOf(keyFrame), params.fusion);
@@ -84,6 +87,7 @@ FusionStats fuseStage(SharedMap& map, KeyFrameId keyFrame, const LocalMappingPar
 /// Stage 5: local bundle adjustment. A stopped solve is applied too (partial result, as in the original).
 void localBaStage(SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams& params,
                   const std::stop_token& stopToken, LocalMappingStats& stats) {
+  ORB_ZONE("local BA");
   const auto input = map.read([&](const Map& view) { return buildLocalBaInput(view, keyFrame); });
   if (!input) {
     return;
@@ -103,6 +107,7 @@ void localBaStage(SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams&
 
 /// Stage 6: keyframe culling. Returns the number of culled keyframes.
 int cullKeyFramesStage(SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams& params) {
+  ORB_ZONE("cull keyframes");
   const MapExtract detached =
       map.read([&](const Map& view) { return view.extract(keyFrameCullingNeighborhood(view, keyFrame)); });
   std::vector<KeyFrameId> redundant =
@@ -124,6 +129,7 @@ int cullKeyFramesStage(SharedMap& map, KeyFrameId keyFrame, const LocalMappingPa
 
 LocalMappingStats processKeyFrame(SharedMap& map, KeyFrameId keyFrame, const LocalMappingParams& params,
                                   const std::stop_token& stopToken) {
+  ORB_ZONE("local mapping");
   LocalMappingStats stats;
   if (!map.read([&](const Map& view) { return view.keyFrame(keyFrame) != nullptr; })) {
     return stats;

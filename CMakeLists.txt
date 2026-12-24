@@ -23,6 +23,7 @@ include(CopyCompileCommands)  # copies build/<preset>/compile_commands.json to t
 # Each option needs the vcpkg manifest feature of the same name (VCPKG_MANIFEST_FEATURES; the presets set both).
 option(ORB_BUILD_TESTS "Build the gtest unit tests (vcpkg feature: tests)" OFF)
 option(ORB_BUILD_BENCHMARKS "Build the Google Benchmark micro-benchmarks (vcpkg feature: benchmarks)" OFF)
+option(ORB_ENABLE_PROFILING "Compile the Tracy zones of core/profiling.hpp (vcpkg feature: profiling)" OFF)
 option(ORB_BUILD_VIEWER "Use glviz (overlay port ports/glviz) for stereo_euroc --show (vcpkg feature: viewer)" OFF)
 # Dev only: build thirdparty/glviz in-tree (add_subdirectory) instead of the vcpkg overlay port, so glviz edits are
 # picked up without refreshing GLVIZ_REF. Needs glfw3 and glbinding from vcpkg (feature 'viewer' still required).
@@ -34,6 +35,9 @@ if(ORB_BUILD_VIEWER AND NOT "viewer" IN_LIST VCPKG_MANIFEST_FEATURES)
                       "or set ORB_BUILD_VIEWER=OFF.")
 endif()
 
+if(ORB_ENABLE_PROFILING)
+  find_package(Tracy CONFIG REQUIRED)  # needs the vcpkg feature 'profiling'
+endif()
 find_package(OpenCV CONFIG REQUIRED COMPONENTS core imgproc features2d calib3d imgcodecs)
 find_package(Eigen3 CONFIG REQUIRED)
 find_package(Sophus CONFIG REQUIRED)

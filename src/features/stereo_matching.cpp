@@ -1,5 +1,6 @@
 #include "features/stereo_matching.hpp"
 
+#include "core/profiling.hpp"
 #include "features/hamming.hpp"
 
 #include <algorithm>
@@ -117,6 +118,7 @@ std::optional<Refined> refineWithSad(const cv::Mat& leftLevel, const cv::Mat& ri
 StereoMatches computeStereoMatches(const StereoSideFeatures& left, const StereoSideFeatures& right,
                                    std::span<const float> scaleFactors, const StereoCamera& camera,
                                    const StereoMatchParams& params) {
+  ORB_ZONE("computeStereoMatches");
   assert(camera.bf > 0.0 && camera.fx > 0.0);
   assert(static_cast<std::size_t>(left.descriptors.rows) == left.keypoints.size());
   assert(static_cast<std::size_t>(right.descriptors.rows) == right.keypoints.size());

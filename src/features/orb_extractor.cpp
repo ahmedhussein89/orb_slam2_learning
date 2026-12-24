@@ -1,5 +1,6 @@
 #include "features/orb_extractor.hpp"
 
+#include "core/profiling.hpp"
 #include "features/brief_pattern.hpp"
 #include "features/fast_grid.hpp"
 #include "features/image_pyramid.hpp"
@@ -64,6 +65,7 @@ void OrbExtractor::extract(const cv::Mat& gray, std::vector<cv::KeyPoint>& keypo
 
 void OrbExtractor::extract(const std::vector<cv::Mat>& pyramid, std::vector<cv::KeyPoint>& keypoints,
                            cv::Mat& descriptors) const {
+  ORB_ZONE("OrbExtractor::extract");
   assert(std::cmp_equal(pyramid.size(), settings.nLevels));
 
   keypoints.clear();

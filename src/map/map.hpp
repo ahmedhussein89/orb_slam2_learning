@@ -2,6 +2,7 @@
 /// `Map` (keyframes and map points) and `SharedMap` (the map behind a shared mutex).
 #pragma once
 
+#include "core/profiling.hpp"
 #include "core/slot_map.hpp"
 #include "map/keyframe.hpp"
 #include "map/keyframe_database.hpp"
@@ -236,7 +237,10 @@ class SharedMap final {
   /// @tparam F Callable taking `const Map&`; its result must not refer into the map (pointers, spans, references).
   template <class F>
   auto read(const F& func) const {
-    const std::shared_lock lock(mutex);
+    const std::shared_lock lock = [this] {
+      ORB_ZONE("map lock wait (read)");
+      return std::shared_lock(mutex);
+    }();
     return func(std::as_const(map));
   }
 
@@ -244,7 +248,10 @@ class SharedMap final {
   /// @tparam F Callable taking `Map&`; its result must not refer into the map.
   template <class F>
   auto write(const F& func) {
-    const std::unique_lock lock(mutex);
+    const std::unique_lock lock = [this] {
+      ORB_ZONE("map lock wait (write)");
+      return std::unique_lock(mutex);
+    }();
     return func(map);
   }
 
