@@ -50,6 +50,7 @@ class Pipeline final {
     params.localBa = options.localBa;
     params.localMapping = options.localMapping;
     params.loopClosing = options.loopClosing;
+    params.loopClosingParams.threadedGlobalBa = options.threadedGlobalBa;
     params.threaded = options.threaded;
     return params;
   }

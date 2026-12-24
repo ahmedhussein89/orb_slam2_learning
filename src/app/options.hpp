@@ -32,6 +32,7 @@ struct Options final {
   bool localMapping = false;  ///< --local-mapping: run the full single-thread local mapping step (with --track).
   bool threaded = false;      ///< --threaded: local mapping on its own thread (with --local-mapping).
   bool loopClosing = false;   ///< --loop-closing: close loops after each keyframe (with --local-mapping and --vocab).
+  bool threadedGlobalBa = false;  ///< --threaded-global-ba: the global BA of a loop runs on its own thread.
   std::filesystem::path
       vocabPath;              ///< --vocab: ORBvoc.txt or its binary form (with --track). Empty = no relocalization.
   std::size_t dropStart = 0;  ///< --drop-frames start,count: first frame replaced by a black image ...

@@ -53,6 +53,11 @@ std::expected<Options, int> parseOptions(std::span<char* const> args) {
           ->needs("--local-mapping")
           ->needs("--vocab");
   threadedFlag->excludes(loopClosingFlag);
+  app.add_flag("--threaded-global-ba", options.threadedGlobalBa,
+               "With --loop-closing: run the global BA of a loop on its own thread and merge the result when it is "
+               "done (keyframes added meanwhile follow through the spanning tree). Not deterministic: compare the "
+               "median of 5 runs. Off by default (the BA runs inside the loop closing step)")
+      ->needs(loopClosingFlag);
   std::vector<std::size_t> dropFrames;
   app.add_option("--drop-frames", dropFrames,
                  "With --track: START,COUNT: the frames START .. START+COUNT-1 are replaced by black images, to "
