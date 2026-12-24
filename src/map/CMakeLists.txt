@@ -6,6 +6,7 @@ add_library(orb_slam2_map STATIC
   keyframe_database.cpp
   map.cpp
   map_point.cpp
+  map_snapshot.cpp
 )
 add_library(orb_slam2::map ALIAS orb_slam2_map)
 target_include_directories(orb_slam2_map PUBLIC ${PROJECT_SOURCE_DIR}/src)

@@ -318,12 +318,13 @@ struct MapSnapshot {                                    // core/snapshot.hpp
   std::vector<float> points;                            // xyz per map point
   std::vector<std::uint8_t> pointFlags;                 // one flag mask per map point
   std::vector<std::array<std::uint32_t, 2>> covisEdges; // indices into keyFramePoses
-  std::vector<std::array<std::uint32_t, 2>> treeEdges;  // spanning-tree edges, same indexing
+  std::vector<float> covisWeights;                      // shared points per covisEdges entry
+  std::vector<std::array<std::uint32_t, 2>> treeEdges;  // spanning-tree edges (parent, child), same indexing
   std::array<float, 12> currentPose;
 };
 ```
 
-Edges use snapshot-local indices (position in `keyFramePoses`), not slot IDs, because slots are reused. A `FrameSnapshot` (timestamp, gray image with width/height/stride, keypoints, `uRight`, stats) goes through its own buffer. Filling `MapSnapshot` from `Map` is part of the map/mapping work.
+Edges use snapshot-local indices (position in `keyFramePoses`), not slot IDs, because slots are reused. A `FrameSnapshot` (timestamp, gray image with width/height/stride, keypoints, `uRight`, stats) goes through its own buffer. `makeMapSnapshot` (`map/map_snapshot.hpp`) fills `MapSnapshot` under the shared lock; the app publishes it after a tracked frame that changed the map.
 
 The viewer never touches live map objects.
 

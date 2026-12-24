@@ -41,7 +41,9 @@ struct ViewerControls final {
   bool groundTruthTrajectory = true;
   MapColorMode mapColorMode = MapColorMode::all;
   float mapPointSize = 2.0F;  ///< In pixels at 100 % DPI scale.
-  MapLineOptions mapLines;    ///< Frustums, covisibility and spanning-tree edges (need a MapSnapshot).
+  /// Frustums, covisibility and spanning-tree edges (need a MapSnapshot). Like the original viewer: only strong
+  /// covisibility edges (100 shared points), plus the spanning tree. All edges would hide the map.
+  MapLineOptions mapLines{.tree = true, .minWeight = 100.0F};
 
   // Panel visibility (View menu), event filter, playback and UI scale.
   bool showStatus = true;

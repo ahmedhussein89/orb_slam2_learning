@@ -34,6 +34,7 @@ add_executable(orb_slam2_tests
   io_test.cpp
   replay_source_test.cpp
   session_file_test.cpp
+  map_snapshot_test.cpp
   map_test.cpp
   orb_extractor_test.cpp
   smoke_test.cpp

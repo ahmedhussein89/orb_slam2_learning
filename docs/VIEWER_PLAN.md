@@ -309,18 +309,18 @@ Each task uses this layout. Fields are: ID, title, tag, owner, files, what and w
   - Model and effort: sonnet, medium.
   - Dependencies: P1, P3. The Tracy profiling zones task from the roadmap (feature `profiling`); without it, measure with `std::chrono` timers.
 
-- [ ] **P6. Keyframe frustums and current camera** `[ENHANCE]` · owner: YOU or AGENT
+- [x] **P6. Keyframe frustums and current camera** `[ENHANCE]` · owner: YOU or AGENT
   - Done so far: `frustumLines` in `src/viewer/map_lines.cpp`, with tests. Now wired: `snapshotLines()` builds keyframe frustums plus the current camera (different colour, skipped for an all-zero `currentPose`) from a `MapSnapshot`; `Viewer::setMapSource(const SnapshotBuffer<MapSnapshot>*)` makes the Map panel read the newest snapshot once per frame (null or empty = nothing drawn). Map options has `frustums` and `frustum scale`. Tests: `MapSnapshotLines.*` (synthetic snapshots).
-  - Caveat, so unticked: no code fills a `MapSnapshot` yet (P1 producer is [YOU]) and `src/app` does not call `setMapSource`, so frustums were never seen rendered, in the app or in an xvfb test. Lines are rebuilt and re-uploaded every frame (GL_STREAM_DRAW).
+  - Done: `makeMapSnapshot` (`src/map/map_snapshot.hpp`) fills the snapshot, `ShowSession` publishes it when the map changed. Seen under Xvfb on V1_01_easy (117 keyframes). Lines are still rebuilt and re-uploaded every frame (GL_STREAM_DRAW).
   - Files: viewer code.
   - What and why: expand the frustums on the CPU into a line list, with 16 vertices per keyframe. GL 3.1 has no `glVertexAttribDivisor` (that is 3.3), so no instancing.
   - Done when: a test checks the 16-vertex frustum expansion for a known pose; frustums for a known keyframe set render in the xvfb test or app.
   - Model and effort: sonnet, low.
   - Dependencies: P5. Phase 6 keyframes.
 
-- [ ] **P7. Covisibility and spanning-tree edges** `[ENHANCE]` · owner: YOU or AGENT
+- [x] **P7. Covisibility and spanning-tree edges** `[ENHANCE]` · owner: YOU or AGENT
   - Done so far: edge line builder with a `minWeight` threshold in `src/viewer/map_lines.cpp`. Now wired through `snapshotLines()`: covisibility edges (>= `min weight` slider) and spanning-tree edges (checkbox, not weight-filtered) in the Map options panel. `MapSnapshot` gained `covisWeights` (parallel to `covisEdges`; empty means unknown weight, which is never hidden). Tests: `MapSnapshotLines.CovisibilityMinWeightSlider` etc.
-  - Caveat, so unticked: same as P6, nothing produces a snapshot yet, so the slider hiding real edges is not seen. The producer must fill `covisWeights` (needs user OK on the new field).
+  - Done: the snapshot fills `covisWeights` and `treeEdges`; seen under Xvfb on V1_01_easy. The app starts at `min weight` 100 with the tree on, like the original.
   - Files: viewer code.
   - What and why: line lists built from the snapshot edge index pairs. Add a weight-threshold slider.
   - Done when: a test checks the edge line list from known index pairs; the slider hides edges below the weight threshold.

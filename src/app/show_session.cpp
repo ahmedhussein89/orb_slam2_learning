@@ -3,12 +3,16 @@
 #ifdef ORB_HAVE_VIEWER
 #include "app/frame_stats.hpp"
 #include "core/event_queue.hpp"
+#include "core/profiling.hpp"
+#include "core/snapshot.hpp"
 #include "core/snapshot_buffer.hpp"
+#include "map/map_snapshot.hpp"
 #include "viewer/viewer.hpp"
 
 #include <opencv2/core.hpp>
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <utility>
 #endif
@@ -18,10 +22,13 @@ namespace orb::app {
 #ifdef ORB_HAVE_VIEWER
 
 struct ShowSession::Impl final {
-  explicit Impl(std::unique_ptr<orb::viewer::Viewer> window) : viewer(std::move(window)) {}
+  explicit Impl(std::unique_ptr<orb::viewer::Viewer> window) : viewer(std::move(window)) {
+    viewer->setMapSource(&mapSnapshots);
+  }
 
   void setTracking(const orb::Frame& frame, const orb::TrackingResult& result, const orb::Map& map, cv::Size imageSize,
                    double buildMs, double trackMs, std::size_t nLost, std::size_t frameIndex) {
+    ORB_ZONE("viewer: setTracking");
     if (!overlay) overlay.emplace();
     orb::viewer::TrackingOverlay& o = *overlay;
     o.keypoints.clear();
@@ -45,6 +52,7 @@ struct ShowSession::Impl final {
                          .y = static_cast<float>(point.positionW.y()),
                          .z = static_cast<float>(point.positionW.z())});
       });
+      mapSnapshots.publish(orb::makeMapSnapshot(map, result.tcw));
     }
     bool inViewChanged = mapChanged;
     o.mapPoints.clear();
@@ -136,6 +144,7 @@ struct ShowSession::Impl final {
   std::unique_ptr<orb::viewer::Viewer> viewer;
   // Hand-off (thread safe). The worker writes, the window reads.
   orb::SnapshotBuffer<orb::viewer::ViewerFrame> frames;
+  orb::SnapshotBuffer<orb::MapSnapshot> mapSnapshots;  ///< Keyframes and edges, published when the map changed.
   orb::EventQueue<orb::viewer::EstimatedPose> poses;
   orb::EventQueue<orb::viewer::FrameStats> stats;
   // Worker side only.
@@ -198,6 +207,7 @@ void ShowSession::addEstimatedPose(std::int64_t timestampNs, const Sophus::SE3d&
 
 void ShowSession::publish(const StereoImages& raw, const StereoImages& rectified, std::size_t index, std::size_t count,
                           std::int64_t timestampNs) {
+  ORB_ZONE("viewer: publish");
   orb::viewer::ViewerFrame frame{.index = index,
                                  .count = count,
                                  .timestampNs = timestampNs,
