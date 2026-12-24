@@ -640,23 +640,12 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 | V2_02_medium | 0.0231 | 0.035 | 0.66x | 0.0249 (runs 0.0249 x4, 0.0219 x1) |
 | V2_03_difficult | 0.2131 | fails | - | - |
 
-The single-run table below predates later changes (V1_03 0.0662 -> 0.0287, V2_01 0.0649 -> 0.0282); the values above are the current ones. Not run: clang / ASan / TSan presets, MH_* sequences.
+The values above are the current ones (V1_03 re-run on a clean `HEAD` build: identical). Not run: clang / ASan / TSan presets, MH_* sequences.
 
 **What was run (agent, loop closing):** `tools/dev/build.sh gcc-debug` and `tools/dev/test.sh gcc-debug` (all tests pass, including `LoopClosing.*` on a synthetic ring of 40 keyframes with accumulated drift: the loop closes at the last keyframe, the mean center error after alignment drops below 5 cm with global BA and by at least 30 % with the essential graph alone, no loop on an open arc; `LoopMatching.*`, `RelativePose.*`), `tools/dev/build.sh gcc-release`. Real data, gcc-release, single thread, `stereo_euroc --track --local-mapping --vocab ORBvoc.bin [--loop-closing]`, **one run each** (not a median of 5), ATE RMSE with `tools/eval/ate.py`:
 
-| Sequence | without `--loop-closing` | with (final, rebuilt from keyframes) | with, online (per-frame, `.online.tum`) | loops closed | paper |
-|---|---|---|---|---|---|
-| V1_01_easy | 0.0367 m | 0.0352 m | 0.0367 m | 0 | 0.035 |
-| V1_02_medium | 0.0458 m | 0.0205 m | 0.0227 m | 1 | 0.020 |
-| V1_03_difficult | 0.1028 m | 0.0662 m | 0.1222 m | 2 | 0.048 |
-| V2_01_easy | 0.0547 m | 0.0649 m (worse) | 0.0564 m | 1 | 0.037 |
-| V2_02_medium | 0.0969 m | 0.0231 m | 0.0609 m | 2 | 0.035 |
+The older single-run table (before the review fixes) is removed: its values were stale. Re-measured on a clean `HEAD` build (gcc-release, single thread, V1_03): without `--loop-closing` 0.0970 m, with it 0.0287 m (5 identical runs), 1 loop closed (frame 472). The other per-sequence "without" and "online" columns and loop counts were not re-measured; the per-sequence notes below (loop counts, frames, inliers) come from that older run and may be outdated (V1_03 closes 1 loop now, not 2).
 
-(The "with" column of V1_02, V2_01, V2_02 was rerun after the review fixes of the relative-pose classification, the BoW weight skip, the guided search, the culled-reference chain, the Sim3 acceptance (`> 20`) and the essential-graph failure handling: before, 0.0190 / 0.0676 / 0.0246 m, after (Hamming limit 100 restored) 0.0205 / 0.0649 / 0.0231 m; V1_01 and V1_03 were not rerun. One run each.)
-
-(Before the review fixes of the Sim3 refinement, guided search, fusion and global BA: V1_02 0.0214 m, V2_01 0.0670 m; the others were not run then.)
-
-- The two columns are not exactly comparable: without the flag the trajectory is the per-frame online pose, with it the trajectory is rebuilt from the final keyframe poses. V1_01 closes no loop, so its 0.0367 -> 0.0352 comes from that rebuild alone (local BA keeps correcting the keyframes).
 - Comparison with the original ORB-SLAM2 on V1_01 - V2_03 (one run each, ATE, keyframes, points, loops, time): `docs/compare_original.md`, `tools/eval/compare_original.py`.
 - V1_01: no loop. The original ORB-SLAM2 closes none either (3 runs of the patched original in WSL2: no "Loop detected!"). About 110 keyframe queries have consistent candidates, none reaches 20 bag-of-words matches.
 - V1_02: the loop at frame 866 (40 Sim3 inliers, 198 matches after projection) moves the camera by 0.05 m. V1_03: 2 loops (e.g. frame 1450, 40 inliers, camera moved 0.23 m). V2_02: 2 loops (frames 649 and 895, 46 and 36 inliers).
