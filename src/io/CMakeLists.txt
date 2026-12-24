@@ -14,3 +14,14 @@ target_link_libraries(orb_slam2_io
   PUBLIC orb_slam2::core opencv_core Eigen3::Eigen Sophus::Sophus
   PRIVATE opencv_calib3d opencv_imgcodecs opencv_imgproc orb_slam2::warnings
 )
+
+# orb_slam2_map_io: map save/load. Its own target because it needs map; orb_slam2::io (which the viewer links) must not.
+add_library(orb_slam2_map_io STATIC
+  map_file.cpp
+)
+add_library(orb_slam2::map_io ALIAS orb_slam2_map_io)
+target_include_directories(orb_slam2_map_io PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(orb_slam2_map_io
+  PUBLIC orb_slam2::map
+  PRIVATE orb_slam2::warnings
+)

@@ -275,6 +275,7 @@ tracking    mapping    loop      (each calls features, bow, optim kernels)
   - Why: the optimizers can be unit-tested on synthetic problems (known pose, added noise, outliers) without building a map.
   - Why: benchmarks can create problems of any size directly ("local BA problem size vs time").
 - `map` uses `features` and `bow` because keyframes store descriptors and BoW vectors.
+- Map save/load (`io/map_file.hpp`) is its own target, `map_io`, because it needs `map`; `io` itself does not.
 - `MapSnapshot` is a plain struct in `core`. The `map` module fills it; the viewer only reads it. So the viewer never depends on `map`, and SLAM builds with the viewer off.
 
 ---

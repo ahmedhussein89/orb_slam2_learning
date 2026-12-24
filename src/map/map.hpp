@@ -11,6 +11,7 @@
 #include <Eigen/Core>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -106,6 +107,15 @@ class Map final {
   /// and have no cycle. Returns one message per violation
   /// (empty = consistent). Cost: linear in the number of observations and edges.
   [[nodiscard]] std::vector<std::string> invariantViolations() const;
+
+  /// Rebuilds a map from saved objects (`io/map_file.hpp`) as they are: serials, covisibility, spanning tree and
+  /// derived data are taken over, not recomputed. The records of erased keyframes are not part of it.
+  /// @param keyFrames Keyframes; every ID inside the objects must be `{position in its vector, generation 0}`.
+  /// @param points Map points, same rule.
+  /// @param root Spanning tree root (invalid = none).
+  /// @return The map, or the first broken invariant.
+  [[nodiscard]] static std::expected<Map, std::string> restore(std::vector<KeyFrame> keyFrames,
+                                                               std::vector<MapPoint> points, KeyFrameId root);
 
   // ---- Write (exclusive lock) ----
 

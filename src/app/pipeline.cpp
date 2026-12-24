@@ -9,6 +9,7 @@
 #include "features/orb_extractor.hpp"
 #include "io/depth_overlay.hpp"
 #include "io/euroc_loader.hpp"
+#include "io/map_file.hpp"
 #include "io/session_file.hpp"
 #include "io/stereo_rectifier.hpp"
 #include "io/tum_writer.hpp"
@@ -275,6 +276,13 @@ std::expected<void, std::string> Pipeline::finish() const {
   }
   if (const auto written = orb::write_tum_trajectory(opts.trajectoryPath, finalTrajectory); !written) {
     return std::unexpected(written.error().message);
+  }
+  if (!opts.saveMapPath.empty()) {
+    if (const auto saved = tracker.map().read([&](const Map& map) { return orb::saveMap(opts.saveMapPath, map); });
+        !saved) {
+      return std::unexpected(saved.error().message);
+    }
+    spdlog::info("map written to {}", opts.saveMapPath.string());
   }
   if (!opts.sessionPath.empty()) {
     if (const auto saved = orb::writeSession(opts.sessionPath, session); !saved) {

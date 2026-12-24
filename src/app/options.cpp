@@ -63,6 +63,8 @@ std::expected<Options, int> parseOptions(std::span<char* const> args) {
   app.add_option("--trajectory", options.trajectoryPath,
                  "TUM trajectory written by --track: cam0 pose T_wc per tracked frame (cam0 frame, not the IMU body "
                  "frame: convert with T_BS before evo, see tools/eval)");
+  app.add_option("--save-map", options.saveMapPath, "With --track: write the final map to this file (io/map_file.hpp)")
+      ->needs("--track");
   app.add_option("--session", options.sessionPath,
                  "Session file written by --track (per-frame pose, state, counts); empty = not written");
   app.add_option("--replay", options.replayPath,

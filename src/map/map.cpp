@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <limits>
 #include <map>
@@ -570,6 +571,37 @@ std::optional<Map::ResolvedReference> Map::resolveReference(KeyFrameId reference
     current = record->second.parent;
   }
   return ResolvedReference{.alive = current, .trelative = relative};
+}
+
+std::expected<Map, std::string> Map::restore(std::vector<KeyFrame> keyFrames, std::vector<MapPoint> points,
+                                             KeyFrameId root) {
+  Map out;
+  std::uint64_t newestSerial = 0;
+  std::map<std::uint64_t, KeyFrameId> bySerial;  // creation order = the order of the keyframe database entries
+  for (KeyFrame& keyFrame : keyFrames) {
+    newestSerial = std::max(newestSerial, keyFrame.serial);
+    const std::uint64_t serial = keyFrame.serial;
+    bySerial.emplace(serial, out.keyFrameArena.insert(std::move(keyFrame)));
+  }
+  for (MapPoint& point : points) {
+    newestSerial = std::max(newestSerial, point.serial);
+    out.mapPointArena.insert(std::move(point));
+  }
+  for (const auto& [serial, handle] : bySerial) {
+    if (const KeyFrame* keyFrame = out.keyFrameArena.get(handle); keyFrame != nullptr && !keyFrame->bow.empty()) {
+      out.keyFrameIndex.add(handle, keyFrame->bow);
+    }
+  }
+  out.nextSerial = newestSerial + 1;
+  out.treeRoot = root;
+  if (root.valid() && !out.keyFrameArena.contains(root)) {
+    return std::unexpected(std::string("spanning tree: the root is not a keyframe of the map"));
+  }
+  if (std::vector<std::string> violations = out.invariantViolations(); !violations.empty()) {
+    return std::unexpected(std::move(violations.front()));
+  }
+  ++out.mapRevision;
+  return out;
 }
 
 void Map::clear() {

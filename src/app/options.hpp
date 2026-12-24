@@ -36,6 +36,7 @@ struct Options final {
       vocabPath;              ///< --vocab: ORBvoc.txt or its binary form (with --track). Empty = no relocalization.
   std::size_t dropStart = 0;  ///< --drop-frames start,count: first frame replaced by a black image ...
   std::size_t dropCount = 0;  ///< ... and how many (0 = none). Simulates a tracking loss (with --track).
+  std::filesystem::path saveMapPath;  ///< --save-map: map file written after a --track run. Empty = not written.
   std::filesystem::path sessionPath{"last_session.txt"};  ///< Session file written by --track (empty = off).
   std::filesystem::path replayPath;  ///< --replay: session file to replay; no SLAM computation. Empty = normal run.
 };

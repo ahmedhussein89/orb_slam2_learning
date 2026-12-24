@@ -34,6 +34,7 @@ add_executable(orb_slam2_tests
   io_test.cpp
   replay_source_test.cpp
   session_file_test.cpp
+  map_file_test.cpp
   map_snapshot_test.cpp
   map_test.cpp
   orb_extractor_test.cpp
@@ -53,6 +54,7 @@ target_link_libraries(orb_slam2_tests PRIVATE
   orb_slam2::io
   orb_slam2::loop
   orb_slam2::map
+  orb_slam2::map_io
   orb_slam2::mapping
   orb_slam2::optim
   orb_slam2::tracking
