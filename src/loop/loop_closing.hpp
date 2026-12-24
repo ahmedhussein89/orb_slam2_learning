@@ -22,7 +22,9 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
+#include <shared_mutex>
 #include <span>
 #include <stop_token>
 #include <utility>
@@ -72,7 +74,12 @@ struct LoopClosingParams final {
   /// test; the loop point survives).
   FusionParams fusion = loopFusionParams();
   optim::EssentialGraphParams essentialGraph{};
-  bool globalBa = true;  ///< Global BA after the essential graph (synchronous in the single-thread step).
+  bool globalBa = true;  ///< Global BA after the essential graph.
+  /// Run the global BA on its own thread (`std::jthread`) and merge the result when it is done; keyframes and points
+  /// created meanwhile follow through the spanning tree. Off by default: the BA runs inside `processKeyFrame` and the
+  /// output is deterministic. A new loop (or the destruction of `LoopClosing`) stops a BA that is still running.
+  /// Written by the agent as a draft of the [YOU] task; not yet reviewed by the user.
+  bool threadedGlobalBa = false;
   optim::GlobalBaParams globalBaParams{};
 };
 
@@ -97,28 +104,64 @@ struct LoopClosingStats final {
   int pointsFused = 0;      ///< Duplicate points merged (loop fusion).
   double essentialGraphCost0 = 0.0;
   double essentialGraphCost1 = 0.0;
-  bool globalBaRan = false;
+  bool globalBaRan = false;      ///< Synchronous mode: the global BA finished and was applied.
+  bool globalBaStarted = false;  ///< Threaded mode: the global BA thread was started (see `lastGlobalBa`).
+  bool staleDetection = false;   ///< The map changed between detection and correction: the loop was dropped (retry).
+};
+
+/// What the last threaded global BA did (read after `waitForGlobalBa`, or once `globalBaRunning` is false).
+struct GlobalBaOutcome final {
+  bool merged = false;   ///< The result was merged into the map.
+  bool stopped = false;  ///< Stopped (new loop, shutdown) before the merge: nothing changed.
+  int keyFramesUpdated = 0;
+  int keyFramesPropagated = 0;  ///< Keyframes created while the BA ran, moved through the spanning tree.
+  int keyFramesStale = 0;
+  int pointsUpdated = 0;
+  int pointsPropagated = 0;  ///< Points created while the BA ran, moved with their reference keyframe.
+  int pointsStale = 0;
+  std::uint64_t revisionsBehind = 0;  ///< Map revisions that passed between the read of the problem and the merge.
 };
 
 class LoopClosing final {
  public:
-  explicit LoopClosing(LoopClosingParams params = {})
-      : settings(std::move(params)), consistency(settings.consistencyThreshold) {}
+  explicit LoopClosing(LoopClosingParams params = {});
+  ~LoopClosing();  ///< Stops and joins a running global BA thread.
+  LoopClosing(const LoopClosing&) = delete;
+  LoopClosing& operator=(const LoopClosing&) = delete;
+  LoopClosing(LoopClosing&&) noexcept;
+  LoopClosing& operator=(LoopClosing&&) noexcept;
 
   /// Runs the loop closing step for keyframe `keyFrame` (the newest one, after local mapping): if the last loop is far
   /// enough in the past, detects and closes a loop. A stale ID does nothing. The map needs the bag of words of the
   /// keyframes (`Map::setKeyFrameBow`). Not reentrant on the same map; one instance per map (it remembers the loop
   /// edges and the consistency groups).
-  LoopClosingStats processKeyFrame(SharedMap& map, KeyFrameId keyFrame, std::stop_token stopToken = {});
+  LoopClosingStats processKeyFrame(SharedMap& map, KeyFrameId keyFrame, const std::stop_token& stopToken = {});
 
   /// Number of loops closed so far.
   [[nodiscard]] int loopsClosed() const noexcept { return closed; }
 
+  /// Threaded global BA: asks a running BA to stop and joins it (nothing is merged unless the merge already began).
+  /// Call it before the map is cleared. No-op without a running BA.
+  void stopGlobalBa();
+  /// Waits until a running global BA has merged (or given up). No-op without a running BA.
+  void waitForGlobalBa() const;
+  [[nodiscard]] bool globalBaRunning() const noexcept;
+  /// Outcome of the last global BA thread that finished; nullopt before the first one.
+  [[nodiscard]] std::optional<GlobalBaOutcome> lastGlobalBa() const;
+  /// Threaded global BAs that merged their result.
+  [[nodiscard]] int globalBaMerges() const noexcept;
+  /// Held (shared) by the caller while it computes from the map and applies the result (the single-thread local
+  /// mapping step): the global BA merge waits for it, so a local BA never applies poses that the merge made stale (the
+  /// original stops local mapping during the merge). An empty lock if there is no worker.
+  [[nodiscard]] std::shared_lock<std::shared_mutex> holdMapping() const;
+
  private:
   struct Detection;
+  struct GlobalBaWorker;
   [[nodiscard]] std::optional<Detection> detect(const Map& map, KeyFrameId current, LoopClosingStats& stats);
   void correct(SharedMap& map, KeyFrameId current, const Detection& detection, LoopClosingStats& stats,
-               std::stop_token stopToken);
+               const std::stop_token& stopToken);
+  void startGlobalBa(SharedMap& map);
 
   LoopClosingParams settings;
   loop::LoopConsistency<KeyFrameId> consistency;
@@ -126,6 +169,7 @@ class LoopClosing final {
   int lastLoop = 0;       ///< `keyFramesSeen` when the last loop was closed.
   int closed = 0;
   std::vector<std::pair<KeyFrameId, KeyFrameId>> loopEdges;  ///< Closed loops: (current, loop keyframe).
+  std::unique_ptr<GlobalBaWorker> worker;                    ///< The global BA thread and what it shares.
 };
 
 }  // namespace orb

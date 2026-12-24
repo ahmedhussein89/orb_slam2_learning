@@ -66,4 +66,23 @@ int applyEssentialGraph(Map& map, const EssentialGraphInput& input, const optim:
 /// the points. Outlier observations are not removed (as in the original). Returns the number of points updated.
 int applyGlobalBa(Map& map, const LocalBaInput& input, const optim::LocalBaResult& result);
 
+/// What `mergeGlobalBa` did. `applied` is false for a stopped or mismatched result (nothing was changed).
+struct GlobalBaMergeStats final {
+  bool applied = false;
+  int keyFramesUpdated = 0;     ///< Keyframes of the problem that got their optimized pose.
+  int keyFramesPropagated = 0;  ///< Keyframes created after the problem was built, moved through the spanning tree.
+  int keyFramesStale = 0;       ///< Keyframes of the problem that were erased meanwhile (skipped).
+  int pointsUpdated = 0;        ///< Points of the problem that got their optimized position.
+  int pointsPropagated = 0;     ///< Points created after the problem was built, moved with their reference keyframe.
+  int pointsStale = 0;          ///< Points of the problem that were erased meanwhile (skipped).
+};
+
+/// Apply side of a global BA that ran on another thread while the map kept growing (exclusive lock). Like
+/// `applyGlobalBa`, but every keyframe that is not in `input` (created while the BA ran) gets the pose
+/// `Tchild,parent(old) * Tparent(corrected)` through the spanning tree (walked from the root, parents first; the
+/// "old" poses are the map poses at the moment of the merge), and every point that is not in `input` moves with its
+/// reference keyframe the same way. Stale IDs (erased since the read) are skipped and counted. Keyframe 0 of the
+/// problem is the fixed gauge and keeps its current pose. Does nothing for a stopped result.
+GlobalBaMergeStats mergeGlobalBa(Map& map, const LocalBaInput& input, const optim::LocalBaResult& result);
+
 }  // namespace orb::loop

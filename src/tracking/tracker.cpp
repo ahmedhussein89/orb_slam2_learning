@@ -783,9 +783,32 @@ Tracker::Tracker(const TrackerParams& params) : settings(params), loopCloser(par
 
 Tracker::~Tracker() = default;
 
+namespace {
+
+const char* globalBaState(const GlobalBaOutcome& outcome) {
+  if (outcome.merged) {
+    return "merged";
+  }
+  return outcome.stopped ? "stopped" : "nothing to do";
+}
+
+}  // namespace
+
 void Tracker::finish() const {
   if (mapper) {
     mapper->waitIdle();
+  }
+  if (loopCloser.globalBaRunning()) {
+    spdlog::info("waiting for the global BA thread");
+  }
+  loopCloser.waitForGlobalBa();  // its merge moves keyframes: the final map is read after it
+  if (const auto outcome = loopCloser.lastGlobalBa(); outcome && settings.loopClosingParams.threadedGlobalBa) {
+    spdlog::info(
+        "global BA thread: {} merges ({}); last: {} keyframes + {} propagated ({} stale), {} points + {} propagated "
+        "({} stale), {} map revisions during the BA",
+        loopCloser.globalBaMerges(), globalBaState(*outcome), outcome->keyFramesUpdated, outcome->keyFramesPropagated,
+        outcome->keyFramesStale, outcome->pointsUpdated, outcome->pointsPropagated, outcome->pointsStale,
+        outcome->revisionsBehind);
   }
 }
 
@@ -958,6 +981,7 @@ TrackingResult Tracker::handleLost(const Frame& frame, const TrackAttempt& attem
       mapper->interruptBa();  // no point in finishing a BA on a map that is dropped
       mapper->waitIdle();     // nothing may work on the map that is dropped
     }
+    loopCloser.stopGlobalBa();  // its problem is about the map that is dropped
     sharedMap.write([](Map& map) { map.clear(); });
     loopCloser = LoopClosing(settings.loopClosingParams);  // its keyframe IDs are stale now
     referenceKeyFrame = {};
@@ -997,6 +1021,8 @@ void Tracker::runLocalMapping(KeyFrameId keyFrame) {
   if (mapper) {
     mapper->insertKeyFrame(keyFrame);  // queued; also aborts the BA of the keyframe being processed
   } else if (settings.localMapping) {
+    // A global BA merge (loop closing thread) waits until this step has applied its result.
+    const auto mappingGuard = loopCloser.holdMapping();
     const LocalMappingStats stats = processKeyFrame(sharedMap, keyFrame, settings.localMappingParams);
     spdlog::debug(
         "local mapping: {} points culled, {} triangulated, {} merged, {} fused observations, BA {} ({} poses, {} "
