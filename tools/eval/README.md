@@ -46,6 +46,14 @@ python3 tools/eval/run_ate_table.py --sequences V1_01 V1_02 --dry-run           
 
 Runs `stereo_euroc` N times per sequence (defaults: `--exe ../build/gcc-release/src/app/stereo_euroc`, `--data /home/wow2006/source/orb_slam2/data/euroc`, `--out ../build/ate_runs`), computes ATE with `ate.py` and prints a markdown table: per-run RMSE, median, fail count, paper value (Table II, override with `--paper V1_01=0.04`) and the ratio. A run with no trajectory is `fail` and left out of the median.
 
+## Nightly regression
+
+```bash
+EUROC_DIR=<dir with EuRoC.yaml, V1_01_easy, V2_01_easy> tools/eval/nightly_regression.sh
+```
+
+One deterministic run of V1_01 and V2_01 with `--local-mapping` through `run_ate_table.py --limit`; exit code 1 if an ATE is above its limit. Without the data it prints `SKIPPED` and exits 0 (nothing is downloaded). `.github/workflows/nightly.yml` runs it every night.
+
 ## The frame gotcha
 
 - Ground truth is in the IMU body frame (Vicon world).

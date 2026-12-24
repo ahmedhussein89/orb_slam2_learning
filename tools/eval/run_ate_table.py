@@ -3,8 +3,10 @@
 
 Usage: tools/eval/run_ate_table.py [--exe E] [--data D] [--sequences V1_01 ...] [--runs 5]
                                    [--extra-args "--local-mapping --loop-closing"] [--out DIR] [--dry-run]
+                                   [--limit V1_01=0.045 ...]
 A run counts as 'fail' (left out of the median) if the app exits non-zero, does not report its tracked-frame count,
 tracks fewer than --min-tracked of the frames, writes no trajectory, or the ATE fails.
+With --limit the exit code is 1 if a limited sequence is above its limit, has no good run or was not run.
 Paper numbers are the stereo column of ORB-SLAM2 Table II (docs/ROADMAP.md section 6).
 """
 
@@ -71,6 +73,8 @@ def main():
     p.add_argument("--min-tracked", type=float, default=0.9, help="fail a run that tracks a smaller fraction of frames")
     p.add_argument("--out", default=os.path.join(BUILD, "ate_runs"))
     p.add_argument("--paper", action="append", default=[], metavar="SEQ=RMSE", help="override a paper value")
+    p.add_argument("--limit", action="append", default=[], metavar="SEQ=RMSE",
+                   help="exit 1 if the median of this sequence is above RMSE [m] (or it has none)")
     p.add_argument("--dry-run", action="store_true", help="print the commands only")
     args = p.parse_args()
 
@@ -78,6 +82,7 @@ def main():
     for kv in args.paper:
         k, v = kv.split("=")
         paper[k] = float(v)
+    limits = {k: float(v) for k, v in (kv.split("=") for kv in args.limit)}
     settings = args.settings or os.path.join(args.data, "EuRoC.yaml")
     extra = shlex.split(args.extra_args)
 
@@ -110,13 +115,21 @@ def main():
 
     print(f"| Sequence | {' | '.join(f'run {i + 1}' for i in range(args.runs))} | median [m] | fails | paper [m] | ratio |")
     print("|" + "---|" * (args.runs + 5))
+    medians = {}
     for name, errs, fails in rows:
         ok = [e for e in errs if e is not None]
         med = statistics.median(ok) if ok else None
+        medians[paperKey(name)] = med
         ref = paper.get(paperKey(name))
         cells = ["fail" if e is None else f"{e:.4f}" for e in errs]
         print(f"| {name} | {' | '.join(cells)} | {'fail' if med is None else f'{med:.4f}'} | {fails}/{args.runs} | "
               f"{'-' if ref is None else f'{ref:.3f}'} | {'-' if med is None or ref is None else f'{med / ref:.2f}x'} |")
+
+    over = [k for k, limit in limits.items() if medians.get(k) is None or medians[k] > limit]
+    for k in over:
+        print(f"{k}: median {medians.get(k)} m, limit {limits[k]} m", file=sys.stderr)
+    if over:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

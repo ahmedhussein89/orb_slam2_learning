@@ -1,0 +1,47 @@
+name: Nightly regression
+
+# ATE on two EuRoC sequences (tools/eval/nightly_regression.sh). The data is never downloaded. To run it for real, set two
+# repository variables: NIGHTLY_RUNNER (label of a self-hosted Linux runner with the toolchain and VCPKG_ROOT) and
+# EUROC_DIR (the sequences on that machine). Without them the job runs on a hosted runner, says "skipped" and is green.
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  regression:
+    runs-on: ${{ vars.NIGHTLY_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 180
+    env:
+      EUROC_DIR: ${{ vars.EUROC_DIR }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Look for the EuRoC sequences
+        id: data
+        run: bash tools/eval/nightly_regression.sh --check-data | tee -a "$GITHUB_OUTPUT"
+
+      - name: Skipped
+        if: steps.data.outputs.available != 'true'
+        run: |
+          bash tools/eval/nightly_regression.sh | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Nightly regression skipped: no EuRoC data on this runner (repository variable EUROC_DIR)"
+
+      - name: Build
+        if: steps.data.outputs.available == 'true'
+        run: |
+          cmake --preset gcc-release
+          cmake --build --preset gcc-release --target stereo_euroc
+
+      - name: ATE against the limits
+        if: steps.data.outputs.available == 'true'
+        shell: bash  # pipefail: tee must not hide the exit code
+        run: bash tools/eval/nightly_regression.sh | tee -a "$GITHUB_STEP_SUMMARY"
