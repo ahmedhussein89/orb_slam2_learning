@@ -668,15 +668,15 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 **Tasks**
 
 - [x] **[AGENT]** GLFW window with OpenGL 3.1 + Dear ImGui docking: `thirdparty/glviz`. First use: `stereo_euroc --show` (raw vs rectified pair).
-- [ ] **[YOU or AGENT]** Rectified image with keypoints and matches.
-- [ ] **[YOU or AGENT]** 3D map points.
-- [ ] **[YOU or AGENT]** Keyframe frustums.
-- [ ] **[YOU or AGENT]** Covisibility edges.
-- [ ] **[YOU or AGENT]** Trajectory vs ground truth.
-- [ ] **[YOU or AGENT]** ImGui panels: stats, pause, step.
-- [ ] **[AGENT]** Tracy profiling zones (behind the `profiling` feature).
-- [ ] **[AGENT]** Nightly regression benchmark on 2 sequences.
-- [ ] **[AGENT]** Optional: map save/load.
+- [x] **[YOU or AGENT]** Rectified image with keypoints and matches. (Agent, on the user's request; so are the other viewer items.)
+- [x] **[YOU or AGENT]** 3D map points.
+- [x] **[YOU or AGENT]** Keyframe frustums. (`makeMapSnapshot` in `src/map/map_snapshot.hpp` fills `MapSnapshot`; the app publishes it when the map changed.)
+- [x] **[YOU or AGENT]** Covisibility edges. (Drawn from 100 shared points up, like the original, with the spanning tree; slider and checkboxes in the Display panel.)
+- [x] **[YOU or AGENT]** Trajectory vs ground truth.
+- [x] **[YOU or AGENT]** ImGui panels: stats, pause, step.
+- [ ] **[AGENT]** Tracy profiling zones (behind the `profiling` feature). Done in `src/core/profiling.hpp` (option `ORB_ENABLE_PROFILING`), built against a local Tracy 0.14.1. Not ticked: the vcpkg port (0.15.0) was not built and no trace was captured.
+- [ ] **[AGENT]** Nightly regression benchmark on 2 sequences. Done: `tools/eval/nightly_regression.sh` (V1_01, V2_01 with limits) and `.github/workflows/nightly.yml`. Not ticked: the workflow never ran on GitHub, and it skips until `NIGHTLY_RUNNER` and `EUROC_DIR` point at a runner with the data.
+- [x] **[AGENT]** Optional: map save/load. (`src/io/map_file.hpp`, `stereo_euroc --save-map`; loading is a library function, the app cannot start from a saved map.)
 
 **Exit criteria**
 
@@ -803,10 +803,10 @@ Phase 7 (local mapping thread; written by an agent at the user's request):
 - [ ] Global BA in a thread + merge (synchronous version only)
 
 ### Phase 10
-- [ ] Viewer (if the user chooses to delegate it)
+- [x] Viewer (if the user chooses to delegate it)
 - [ ] Tracy profiling
 - [ ] Nightly regression benchmark on 2 sequences
-- [ ] Optional map save/load
+- [x] Optional map save/load
 
 ---
 
