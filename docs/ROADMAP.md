@@ -629,7 +629,7 @@ Sim3 = similarity transform (rotation, translation, scale). Essential graph = sp
 
 - [x] Full ATE table, median of 5 runs. (gcc-release, single thread, `tools/eval/run_ate_table.py --extra-args "--track --local-mapping --vocab ORBvoc.bin --loop-closing"`, V1_01 - V2_03, uncommitted working tree of branch phase-10-viewer; MH_* not available. All 5 runs of each sequence gave the same RMSE to 4 digits: the single-thread run is deterministic, so the median equals every run. Rows below.)
 - [x] Within about 1.5x of the paper on most sequences. (All five sequences with a paper value are at 0.60x - 1.04x of it.)
-- [ ] V2_03 failure is acceptable (the paper fails too). (Ours does not lose tracking: 5/5 runs finish with ATE 0.2131 m, poor but no crash; no paper value to compare.)
+- [ ] V2_03 failure is acceptable (the paper fails too). (Ours finishes 5/5 runs with ATE 0.2131 m but loses tracking on about 50 of 1921 frames (49 without loop closing); the paper fails on this sequence, so there is no value to compare. Your call.)
 
 | Sequence | median ATE [m] (5 runs) | paper [m] | ratio | `--threaded-global-ba`, median of 5 [m] |
 |---|---|---|---|---|
@@ -644,15 +644,30 @@ The values above are the current ones (V1_03 re-run on a clean `HEAD` build: ide
 
 **What was run (agent, loop closing):** `tools/dev/build.sh gcc-debug` and `tools/dev/test.sh gcc-debug` (all tests pass, including `LoopClosing.*` on a synthetic ring of 40 keyframes with accumulated drift: the loop closes at the last keyframe, the mean center error after alignment drops below 5 cm with global BA and by at least 30 % with the essential graph alone, no loop on an open arc; `LoopMatching.*`, `RelativePose.*`), `tools/dev/build.sh gcc-release`. Real data, gcc-release, single thread, `stereo_euroc --track --local-mapping --vocab ORBvoc.bin [--loop-closing]`, **one run each** (not a median of 5), ATE RMSE with `tools/eval/ate.py`:
 
-The older single-run table (before the review fixes) is removed: its values were stale. Re-measured on a clean `HEAD` build (gcc-release, single thread, V1_03): without `--loop-closing` 0.0970 m, with it 0.0287 m (5 identical runs), 1 loop closed (frame 472). The other per-sequence "without" and "online" columns and loop counts were not re-measured; the per-sequence notes below (loop counts, frames, inliers) come from that older run and may be outdated (V1_03 closes 1 loop now, not 2).
+Re-measured on `HEAD` 7301807 (gcc-release, single thread, deterministic, **one run each**, `stereo_euroc --track --local-mapping --vocab ORBvoc.bin [--loop-closing]`, ATE RMSE with `tools/eval/ate.py`; "final" = trajectory rebuilt from the keyframes, "online" = per-frame poses of the run, `<trajectory>.online.tum`). The older table is removed; the "without" and "online" columns and the loop lists below are new.
+
+| Sequence | without [m] | with, final [m] | with, online [m] | loops closed | paper [m] |
+|---|---|---|---|---|---|
+| V1_01_easy | 0.0365 | 0.0353 | 0.0365 | 0 | 0.035 |
+| V1_02_medium | 0.0497 | 0.0209 | 0.0254 | 1 | 0.020 |
+| V1_03_difficult | 0.0970 | 0.0287 | 0.0364 | 1 | 0.048 |
+| V2_01_easy | 0.0589 | 0.0282 | 0.0655 | 1 | 0.037 |
+| V2_02_medium | 0.1103 | 0.0231 | 0.0624 | 2 | 0.035 |
+| V2_03_difficult | 0.8388 | 0.2131 | 0.4766 | 5 | fails |
+
 
 - Comparison with the original ORB-SLAM2 on V1_01 - V2_03 (one run each, ATE, keyframes, points, loops, time): `docs/compare_original.md`, `tools/eval/compare_original.py`.
-- V1_01: no loop. The original ORB-SLAM2 closes none either (3 runs of the patched original in WSL2: no "Loop detected!"). About 110 keyframe queries have consistent candidates, none reaches 20 bag-of-words matches.
-- V1_02: the loop at frame 866 (40 Sim3 inliers, 198 matches after projection) moves the camera by 0.05 m. V1_03: 2 loops (e.g. frame 1450, 40 inliers, camera moved 0.23 m). V2_02: 2 loops (frames 649 and 895, 46 and 36 inliers).
-- V2_01: the loop at frame 2054 has only 28 Sim3 inliers (92 matches after projection), all on one surface 4.1 - 5.3 m away, and the Sim3 places the current keyframe about 0.25 m away from where the ground truth puts it (distance to the loop keyframe 1.47 m, truth 1.72 m, before the correction 1.67 m). The pose graph spreads this over the map. Not fixed: no stricter acceptance test than the counts above (20 refined inliers, 40 total matches) was added. Open for you to decide (for example a minimum spread of the inliers, or more inliers for the final decision).
-- Idea for V2_01, not implemented: the right-image residual (`uR`, the stereo disparity of the keypoints) is not part of the Sim3 refinement (two monocular reprojection errors only). A deviation to test: add the `uR` residual of the matched keypoints to `optimizeRelativePose` and to the inlier test, or require the loop to agree with the stereo depth. The review fixes barely changed V2_01 (0.0676 -> 0.0649 m, still worse than without loop closing).
-- Known limitations of the agent draft (not fixed): (1) the candidate and Sim3 stages compute under the shared read lock and the correction is applied without checking that the map did not change in between; in the single-thread build nothing else runs, but a threaded version needs a `mapRevision` check before the apply step. (2) Keyframes are ordered by creation serial where the order matters (spanning tree, global BA input, loop candidate scan), but `std::set` / `std::map` keyed by the slot ID still break some ties by ID. (3) The image bounds of the projection search are assumed to be [0, 2 cx] x [0, 2 cy] (the original uses the undistorted image corners). (4) The "10 keyframes since the last loop" test counts the keyframes seen by `processKeyFrame`, not keyframe ids. (5) The loop candidate order is the scan order by seed keyframe age, like the original, not sorted by score (relocalization keeps best group first).
-- Not run: V2_03, the 5-run median table, clang / ASan / TSan presets, lint (`lint_changed.sh`), Windows presets.
+- Loops per sequence (log line "frame N: loop closed", N = frame index; Sim3 inliers / matches after projection / camera moved before the pose graph):
+  - V1_01: none (the original closes none either). The old "about 110 keyframe queries with consistent candidates" count was not re-measured: not recorded.
+  - V1_02: frame 870, 62 / 237 / 0.045 m.
+  - V1_03: frame 472, 44 / 72 / 0.064 m.
+  - V2_01: frame 1932, 34 / 73 / 0.210 m.
+  - V2_02: frame 649, 55 / 214 / 0.285 m; frame 899, 46 / 223 / 0.152 m.
+  - V2_03: frame 904, 40 / 80 / 1.701 m; frame 955, 44 / 132 / 0.324 m; frame 1102, 61 / 254 / 0.427 m; frame 1380, 40 / 188 / 0.629 m; frame 1635, 42 / 201 / 0.458 m. Tracking was lost for 50 of 1921 frames (49 without loop closing).
+- V2_01: the earlier note (loop at frame 2054, 28 inliers, Sim3 about 0.25 m off the ground truth) is outdated: the loop is now at frame 1932 with 34 inliers; the distance to the ground truth of the Sim3 pose was not re-measured (not recorded). The pose graph still spreads a single, weakly supported loop over the map: the online ATE (0.0655 m) is worse than without loop closing, the final one is better. No stricter acceptance test than the counts (20 refined inliers, 40 total matches) exists; open for you to decide (for example a minimum spread of the inliers).
+- Idea for V2_01, not implemented: the right-image residual (`uR`, the stereo disparity of the keypoints) is not part of the Sim3 refinement (two monocular reprojection errors only). A deviation to test: add the `uR` residual of the matched keypoints to `optimizeRelativePose` and to the inlier test, or require the loop to agree with the stereo depth. Re-measured: V2_01 with loop closing is now 0.0282 m, better than without (0.0589 m); the online (per-frame) ATE of 0.0655 m is still worse than without, as the one loop moves the camera 0.21 m late.
+- Known limitations of the agent draft (not fixed): (1) fixed for the threaded global BA (commit 6f09df6: the map revision recorded at detection is compared before the correction, a stale loop is dropped); single-thread runs are unaffected. (2) Keyframes are ordered by creation serial where the order matters (spanning tree, global BA input, loop candidate scan), but `std::set` / `std::map` keyed by the slot ID still break some ties by ID. (3) The image bounds of the projection search are assumed to be [0, 2 cx] x [0, 2 cy] (the original uses the undistorted image corners). (4) The "10 keyframes since the last loop" test counts the keyframes seen by `processKeyFrame`, not keyframe ids. (5) The loop candidate order is the scan order by seed keyframe age, like the original, not sorted by score (relocalization keeps best group first).
+- Not run: clang / ASan / TSan presets, MH_* sequences (data not available), lint (`lint_changed.sh`), Windows presets. V2_03 and the 5-run median are covered by the table above and the exit-criteria table.
 
 ---
 
