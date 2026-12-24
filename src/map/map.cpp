@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <map>
 #include <optional>
 #include <span>
@@ -55,13 +56,17 @@ MapExtract Map::extract(std::span<const KeyFrameId> keyFrames) const {
   std::map<KeyFrameId, KeyFrameId> keyFrameCopies;
   std::map<MapPointId, MapPointId> pointCopies;
   for (const KeyFrameId handle : ids) {
-    KeyFrame copy = *keyFrameArena.get(handle);
+    const KeyFrame* original = keyFrameArena.get(handle);
+    if (original == nullptr) {
+      continue;  // cannot happen: `ids` only holds live keyframes
+    }
+    KeyFrame copy = *original;
     copy.bow = {};
     copy.bowFeatures = {};
     const KeyFrameId copied = out.map.keyFrameArena.insert(std::move(copy));
     keyFrameCopies.emplace(handle, copied);
     out.keyFrameOrigins.push_back(handle);
-    for (const MapPointId pointId : keyFrameArena.get(handle)->points) {
+    for (const MapPointId pointId : original->points) {
       if (const MapPoint* point = mapPointArena.get(pointId); point != nullptr && !pointCopies.contains(pointId)) {
         pointCopies.emplace(pointId, out.map.mapPointArena.insert(*point));
         out.pointOrigins.push_back(pointId);
@@ -75,7 +80,11 @@ MapExtract Map::extract(std::span<const KeyFrameId> keyFrames) const {
     return found != keyFrameCopies.end() ? found->second : KeyFrameId{};
   };
   for (const auto& [handle, copied] : keyFrameCopies) {
-    KeyFrame& keyFrame = *out.map.keyFrameArena.get(copied);
+    KeyFrame* copiedFrame = out.map.keyFrameArena.get(copied);
+    if (copiedFrame == nullptr) {
+      continue;
+    }
+    KeyFrame& keyFrame = *copiedFrame;
     for (MapPointId& pointId : keyFrame.points) {
       const auto found = pointCopies.find(pointId);
       pointId = found != pointCopies.end() ? found->second : MapPointId{};
@@ -91,7 +100,11 @@ MapExtract Map::extract(std::span<const KeyFrameId> keyFrames) const {
     std::erase_if(keyFrame.children, [](KeyFrameId child) { return !child.valid(); });
   }
   for (const auto& [original, copied] : pointCopies) {
-    MapPoint& point = *out.map.mapPointArena.get(copied);
+    MapPoint* copiedPoint = out.map.mapPointArena.get(copied);
+    if (copiedPoint == nullptr) {
+      continue;
+    }
+    MapPoint& point = *copiedPoint;
     for (MapObservation& obs : point.observations) {
       obs.keyFrame = copyOfKeyFrame(obs.keyFrame);
     }
@@ -362,18 +375,26 @@ bool Map::eraseKeyFrame(KeyFrameId handle) {
 }
 
 void Map::attachToTree(KeyFrameId child, KeyFrameId parent) {
-  mutableKeyFrame(child)->parent = parent;
-  mutableKeyFrame(parent)->children.push_back(child);
+  if (KeyFrame* childFrame = mutableKeyFrame(child); childFrame != nullptr) {
+    childFrame->parent = parent;
+  }
+  if (KeyFrame* parentFrame = mutableKeyFrame(parent); parentFrame != nullptr) {
+    parentFrame->children.push_back(child);
+  }
 }
 
 KeyFrameId Map::promoteOldestOrphan(std::vector<KeyFrameId>& orphans) {
   if (orphans.empty()) {
     return {};
   }
-  const auto oldest =
-      std::ranges::min_element(orphans, {}, [this](KeyFrameId child) { return keyFrameArena.get(child)->serial; });
+  const auto oldest = std::ranges::min_element(orphans, {}, [this](KeyFrameId child) {
+    const KeyFrame* frame = keyFrameArena.get(child);
+    return frame != nullptr ? frame->serial : std::numeric_limits<std::uint64_t>::max();
+  });
   const KeyFrameId root = *oldest;
-  mutableKeyFrame(root)->parent = {};
+  if (KeyFrame* rootFrame = mutableKeyFrame(root); rootFrame != nullptr) {
+    rootFrame->parent = {};
+  }
   orphans.erase(oldest);
   return root;
 }
@@ -397,6 +418,9 @@ Map::OrphanLink Map::strongestOrphanLink(std::span<const KeyFrameId> orphans,
 
 void Map::detachFromTree(KeyFrameId handle) {
   KeyFrame* target = mutableKeyFrame(handle);
+  if (target == nullptr) {
+    return;
+  }
   std::vector<KeyFrameId> orphans = std::move(target->children);
   target->children.clear();
   std::erase_if(orphans, [this](KeyFrameId child) { return !keyFrameArena.contains(child); });  // stale or invalid
@@ -433,7 +457,9 @@ void Map::detachFromTree(KeyFrameId handle) {
     if (fallback.valid()) {
       attachToTree(orphan, fallback);
     } else {
-      mutableKeyFrame(orphan)->parent = {};  // parentless until its next `updateCovisibility` finds a neighbor
+      if (KeyFrame* orphanFrame = mutableKeyFrame(orphan); orphanFrame != nullptr) {
+        orphanFrame->parent = {};  // parentless until its next `updateCovisibility` finds a neighbor
+      }
     }
   }
 }
@@ -462,6 +488,9 @@ std::map<KeyFrameId, int> Map::sharedPointCounts(KeyFrameId handle, const KeyFra
 
 void Map::mirrorCovisibility(KeyFrameId handle, std::vector<CovisibilityEdge> edges) {
   KeyFrame* keyFrame = mutableKeyFrame(handle);
+  if (keyFrame == nullptr) {
+    return;
+  }
   // Mirror: drop the old edges to `handle` in the old neighbors, then add the new ones.
   for (const CovisibilityEdge& old : keyFrame->covisibility) {
     if (KeyFrame* neighbor = mutableKeyFrame(old.keyFrame); neighbor != nullptr) {
@@ -504,10 +533,15 @@ bool Map::updateCovisibility(KeyFrameId handle) {
   // A neighbor that does not have this keyframe among its ancestors (an unconnected neighbor could later pick it back).
   if (!keyFrame->parent.valid() && handle != treeRoot) {
     const auto hangsFromHandle = [&](KeyFrameId start) {
-      for (KeyFrameId current = start; current.valid(); current = keyFrameArena.get(current)->parent) {
+      for (KeyFrameId current = start; current.valid();) {
         if (current == handle) {
           return true;
         }
+        const KeyFrame* ancestor = keyFrameArena.get(current);
+        if (ancestor == nullptr) {
+          break;
+        }
+        current = ancestor->parent;
       }
       return false;
     };
